@@ -1,7 +1,7 @@
 # Simple local installation and maintenance
 
-Stable 0.2.0 is published as a prebuilt, statically linked Linux x86_64 (musl)
-engine with its `SHA256SUMS`; see the [publication record](PUBLICATION_0.2.0.md).
+SwiftWall 0.2.1 is packaged as a statically linked Linux x86_64 (musl) engine
+with its `SHA256SUMS`.
 The prebuilt installation requires no Rust compiler, Cargo or repository clone.
 Source installation remains an advanced alternative in
 [ADVANCED_INSTALL.md](ADVANCED_INSTALL.md).
@@ -19,22 +19,12 @@ immediately inside each folder. Subfolders are not included automatically. Netwo
 GVFS and FUSE folders are rejected for new collections. Existing settings are not
 replaced during an update.
 
-## Stable 0.2.0 quick install
+## Quick install
 
-Download `swiftwall-0.2.0-linux-x86_64.tar.gz` and `SHA256SUMS` from
-[SwiftWall Releases](https://github.com/Henniedebruin/swiftwall/releases). Verify the
-archive before extracting or executing its setup helper:
-
-```sh
-sha256sum --check SHA256SUMS
-```
-
-Extract the archive using your file manager, open a terminal in the extracted
-folder, and run:
-
-```sh
-./swiftwall-setup install
-```
+Use the [versioned terminal instructions](../README.md#install-swiftwall-021)
+to download, check, and extract the archive. Existing v0.2.0 users should follow
+[the migration below](#migrate-from-v020). Save the verified extracted bundle
+for future maintenance.
 
 The wizard:
 
@@ -53,7 +43,7 @@ and validation work can happen earlier. The default interval is five minutes, an
 startup preserves the current wallpaper. Once running, automatic rotation changes
 wallpaper at the configured deadline. The images themselves are never modified.
 
-In the 0.2.1 candidate, the interactive folder prompt accepts pasted absolute or
+The interactive folder prompt accepts pasted absolute or
 `~/` paths with accidental leading spaces or tabs. Valid paths are used as typed.
 Explicit `--folder` arguments are always validated as supplied.
 
@@ -103,8 +93,8 @@ Select an exact approved release version, not a moving `latest` URL:
 ./swiftwall-setup update --version X.Y.Z
 ```
 
-Replace `X.Y.Z` with a published release. For the unpublished 0.2.1 candidate,
-verify and extract the local archive, then run its bundled helper. Remote setup
+Replace `X.Y.Z` with a published release. For a local bundle, verify and extract it,
+then run its bundled helper. Remote setup
 downloads only the fixed SwiftWall GitHub release asset and SHA256SUMS over HTTPS,
 bounds downloads and
 extraction, verifies every file and checks the binary's exact version. An optional
@@ -133,9 +123,59 @@ at cached URLs or another enable request. Engine-only v0.1 installations can gai
 the same supervised setup path. An existing modified/unowned/Git-managed plugin
 requires deliberate manual migration, not an automatic ownership takeover.
 
-This initial helper is therefore not a universal updater. Before a release with
-changed QML, maintainers must provide a separately tested shell-safe migration.
-The helper does not restart Quickshell or the graphical session to work around it.
+### Migrate from v0.2.0
+
+Use this procedure for a **setup-owned** install. The new bundle contains changed
+widget files, so this is a supervised uninstall and reinstall with a fresh
+Quickshell process between them. Run commands from the verified **v0.2.1**
+bundle. Keep your verified v0.2.0 bundle available until the migration passes.
+
+1. Record the current service active/enabled state, widget placement and widget
+   options. Pause rotation if necessary to hold the current wallpaper, and record
+   whether it was originally paused. Keep a private copy of your Omarchy shell
+   config for reference. Avoid other shell edits during the migration.
+2. Run `./swiftwall-setup uninstall --dry-run`, then `./swiftwall-setup uninstall`.
+   Confirm at the prompt. Use default retention. Setup creates a verified stopped
+   checkpoint and leaves the SwiftWall config and carousel state on disk. If it
+   reports unowned files or unverified shell cleanup, stop and resolve that
+   condition before proceeding.
+3. Confirm `./swiftwall-setup status` shows no owned engine or plugin. In an unlocked
+   graphical session run `omarchy restart shell` and wait for the bar to return.
+   Open panels briefly close. This discards cached QML components before publishing
+   the new widget at the same paths.
+4. Run `./swiftwall-setup install` with the retained settings. Supply no
+   `--folder` arguments. Choose widget activation according to your former setup.
+   Verify status, the retained folder/mode/interval and pause/history, and the
+   widget controls. Restore custom widget placement and its options through
+   Omarchy's bar controls. Resume only if rotation was running before migration.
+5. A fresh install starts the service and enables autostart. If the original
+   service was disabled or inactive, restore those choices separately with
+   `systemctl --user disable swiftwall.service` and/or
+   `systemctl --user stop swiftwall.service`.
+
+If the reinstall fails, retain its diagnostic backup. After verifying no
+owned plugin is still active, start a fresh shell before reinstalling the
+verified old bundle. The v0.2.1 launcher can use
+`./swiftwall-setup install --bundle /absolute/path/to/verified/swiftwall-0.2.0`
+to install the older payload with the current setup logic. Reuse the retained
+config and state. If ownership inspection fails, reconcile the reported files
+before retrying. Never replay a full shell snapshot over unrelated changes.
+
+### Marketplace-managed widget
+
+Choose one owner for the plugin directory. To keep the Marketplace/Git install,
+use Omarchy to manage that plugin and the [advanced engine-only instructions](ADVANCED_INSTALL.md)
+for its companion engine. The bundled setup refuses to adopt the Git-managed
+directory.
+
+To switch to bundled setup, record placement/options and preserve any local
+changes or backups using the original manager. Remove the Git-managed plugin
+with `omarchy plugin remove io.github.henniedebruin.swiftwall` after verifying
+its identity. Let the manager finish disabling/removing it. Verify there are no
+remaining unowned SwiftWall references, restart the unlocked shell, and use the
+retained-config installer. If a separately managed engine is present, first
+follow its own documented removal procedure with config/state retained. Setup
+will refuse an unowned binary, unit, or plugin.
 
 ## Uninstalling
 

@@ -1,11 +1,11 @@
-# Linux release bundles (stable 0.2.0)
+# Linux release bundles
 
 This describes the release packaging contract for the published stable release.
 `SwiftWall v0.2.0` is live with the assets `swiftwall-0.2.0-linux-x86_64.tar.gz`
 and `SHA256SUMS`; see the [publication record](PUBLICATION_0.2.0.md) and the
-[quick install](SETUP.md#stable-020-quick-install).
+[quick install](SETUP.md#quick-install).
 Prebuilt installation requires no Rust compiler, Cargo or repository clone.
-The 0.2.1 repairs are a local release candidate. See the
+For v0.2.1, see the
 [validation scope and native acceptance procedure](VALIDATION.md#v021-candidate).
 
 The workflow can create **drafts only**, on an explicit `publish=true` manual

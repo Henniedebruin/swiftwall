@@ -5,7 +5,7 @@
   "version": "0.2.1",
   "author": "Henniedebruin",
   "license": "MIT",
-  "description": "Wallpaper carousel for Omarchy and Hyprland. Rotates images from your chosen folders on a timer, with pause/resume and next/previous controls in the bar, plus shuffle or sequential order. Runs locally.",
+  "description": "Local wallpaper rotation for Omarchy with shuffle or sequential order, history navigation, a pause-aware countdown and a native folder picker. Requires the SwiftWall user daemon (manual setup).",
   "kinds": ["service", "bar-widget"],
   "entryPoints": {
     "service": "plugin/Service.qml",

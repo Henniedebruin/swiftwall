@@ -5,13 +5,26 @@ Its **Manual setup** label remains legitimate: the marketplace installs plugin
 files, not the required companion daemon and user service. Listing verification
 covers the exact reviewed snapshot, not every later upstream commit or release.
 
-**Stable 0.2.0 is published.** The GitHub Release `SwiftWall v0.2.0` carries the
-prebuilt Linux x86_64 musl engine and its `SHA256SUMS`; see the
-[publication record](PUBLICATION_0.2.0.md) and the
-[quick install](SETUP.md#stable-020-quick-install), which requires no Rust compiler,
-Cargo or repository clone. Publishing the release does not reclassify marketplace
-eligibility, does not by itself verify the newer upstream snapshot, and does not
-remove the **Manual setup** label.
+The v0.2.1 update uses the same plugin ID, repository, and **Manual setup**
+classification. The stable prebuilt archive simplifies companion-engine setup.
+See [terminal installation](../README.md#install-swiftwall-021) and
+[ownership and migration](SETUP.md#marketplace-managed-widget).
+
+### Submit the existing listing update after approval
+
+Use the [verification form](https://github.com/omacom/omarchy-plugin-marketplace/issues/new?template=verify-plugin.yml).
+Choose **Verify and publish a newer upstream commit**, enter the existing plugin
+ID and repository root URL, and supply the full SHA of the current upstream
+HEAD. Leave the standard-installation acknowledgment unchecked. The existing
+snapshot remains in place while compatibility and the Automated Security Baseline
+run. Maintainer approval and a matching re-scan promote the update.
+[Official update instructions](https://github.com/omacom/omarchy-plugin-marketplace/blob/main/SUBMISSION.md#update-an-existing-listing)
+
+An optional root preview can be PNG, JPG, JPEG, WebP or AVIF, up to 50 MB and
+40 megapixels. If added, capture the panel with disposable or licensed fixture
+images and generic paths. Show the bar icon, frozen countdown and a few controls.
+Review the image for private paths, names, notifications, and desktop content.
+The v0.2.1 draft proposes no preview asset.
 
 Official references:
 - <https://plugins.omarchy.org/publish.html>
@@ -26,8 +39,7 @@ Official references:
 - Submission category: `Appearance`
 - Submission tags: `bar`, `hyprland`, `quickshell`
 
-Keep the existing plugin identity and submission issue; do not open a duplicate
-submission for stable 0.2.0.
+Keep the existing plugin identity and use the verification form for an update.
 
 ## Manual engine setup is required
 
@@ -50,7 +62,7 @@ repository contains installers and user-service management tooling; those are
 expected review capabilities, not claims of a capability-free security scan.
 Do not remove or disguise those capabilities to obtain a passing scan.
 
-## Stable 0.2.0 boundaries and approval gates
+## Ownership and approval gates
 
 - The helper refuses marketplace-owned/Git-managed plugin files; it does not adopt
   them. Do not use both managers on the same plugin directory. Inspect and plan a

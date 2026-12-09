@@ -7,35 +7,46 @@ resume, go back or skip ahead from the pop-out panel.
 SwiftWall uses Omarchy's existing wallpaper renderer. It does not replace the
 backend, modify original images, or require changes to SwiftView.
 
-## Stable 0.2.0 quick install
+## Install SwiftWall 0.2.1
 
-Stable 0.2.0 is published as a prebuilt, statically linked Linux x86_64 (musl)
-engine with a guided terminal setup wizard. **No Rust compiler, Cargo or
-repository clone is needed.**
+From a terminal in your Omarchy session, run the block below as your normal user.
+It downloads the exact Linux x86_64 release, checks the archive, and starts guided
+setup. You need Python 3.11+, the normal Omarchy/systemd tools, PyGObject/Gio and a
+working XDG FileChooser portal. No Cargo, Rust compiler, repository clone or sudo.
 
-1. Download `swiftwall-0.2.0-linux-x86_64.tar.gz` and `SHA256SUMS` from
-   [GitHub Releases](https://github.com/Henniedebruin/swiftwall/releases) into a new folder.
-2. Open a terminal there and verify the archive; continue only if it reports `OK`:
-   ```sh
-   sha256sum --check SHA256SUMS
-   ```
-3. Extract the archive with your file manager into your own, non-shared directory.
-   Open a terminal inside the extracted folder and run:
-   ```sh
-   ./swiftwall-setup install
-   ```
+```sh
+(
+  set -eu
+  version=0.2.1
+  archive="swiftwall-$version-linux-x86_64.tar.gz"
+  base="https://github.com/Henniedebruin/swiftwall/releases/download/v$version"
+  work=$(mktemp -d "$HOME/swiftwall-$version.XXXXXXXX")
+  cd "$work"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --output "$archive" "$base/$archive"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --output SHA256SUMS "$base/SHA256SUMS"
+  LC_ALL=C awk -v asset="$archive" '
+    NR == 1 && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ &&
+      $0 == $1 "  " asset { valid = 1 }
+    END { exit !(NR == 1 && valid) }
+  ' SHA256SUMS
+  sha256sum --check --strict SHA256SUMS
+  umask 022
+  tar --extract --gzip --file "$archive" --no-same-owner --no-same-permissions
+  cd "swiftwall-$version"
+  printf 'Keep this setup directory: %s\n' "$PWD"
+  ./swiftwall-setup install
+)
+```
 
-The wizard asks for wallpaper folders, offers five-minute shuffle rotation, and
-asks before making changes. Run as your normal Omarchy user, not with sudo. Keep
-the extracted folder for updates and removal: the portable helper is not installed
-into PATH or silently self-updated. Download and verify a newer bundle to obtain
-newer helper code. Requirements:
-Python 3.11+, systemd/Omarchy tools, PyGObject/Gio and a working XDG folder chooser. See [full setup and recovery instructions](docs/SETUP.md).
+The wizard verifies the extracted inventory before installation. You can also
+download both files from [GitHub Releases](https://github.com/Henniedebruin/swiftwall/releases).
+The checksum guards download integrity. The archive and checksum share a publisher.
 
-Target is `x86_64-unknown-linux-musl`; other architectures are not included. Asset
-checksums, the packaging contract and release provenance are in
-[RELEASES.md](docs/RELEASES.md). [Building from source](docs/ADVANCED_INSTALL.md)
-remains an advanced alternative.
+**Already using v0.2.0?** Follow the [migration steps](docs/SETUP.md#migrate-from-v020)
+before running the wizard. Marketplace users should read the
+[ownership options](docs/SETUP.md#marketplace-managed-widget).
 
 ## Everyday use
 
@@ -63,25 +74,9 @@ From the retained setup folder:
 ./swiftwall-setup uninstall
 ```
 
-Updates select an exact published version:
-
-```text
-./swiftwall-setup update --version X.Y.Z --dry-run
-./swiftwall-setup update --version X.Y.Z
-```
-
-Replace `X.Y.Z` with the desired release version. Dry-run makes no changes and does
-not download or execute artifacts. Normal operations require confirmation. Updates
-preserve folders, settings, history, pause and existing autostart state. Uninstall
-retains configuration/state by default and **never deletes wallpaper images**.
-Use `uninstall --remove-data` only to explicitly remove the known SwiftWall settings
-and state files; private recovery backups are retained separately.
-
-**Initial update limitation:** an installed plugin with different QML payloads is
-refused before mutation because live-shell component caching makes blind replacement
-unsafe. Identical plugin payloads are left untouched during engine updates; version and
-descriptive manifest metadata can update when all QML/helper code is unchanged. No
-automatic Quickshell restart is attempted. See [setup limitations](docs/SETUP.md).
+Uninstall retains your settings and carousel state by default. See
+[setup and recovery](docs/SETUP.md) for updates, changed-widget migrations,
+and data removal.
 
 ## Requirements and safety
 

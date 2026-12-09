@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 (local release candidate)
+## 0.2.1
 
 - Accept empty Omarchy plugin lists during setup and status while still refusing
   actual unowned SwiftWall references.
@@ -20,6 +20,8 @@
 - Label the picker’s directory confirmation **Use this folder**, show the full
   returned path and counts, and keep folders with no directly eligible images
   out of the panel draft.
+
+- Document the verified prebuilt terminal install and the v0.2.0 cold-shell migration.
 
 ## 0.2.0
 

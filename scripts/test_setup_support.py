@@ -932,6 +932,38 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(self.image.exists())
         self.assertTrue(self.manager.background.is_symlink())
 
+    def test_changed_widget_migration_retains_settings_history_and_ownership(self):
+        self.install(widget=True)
+        saved = self.state()
+        config = CONFIG + b'# user settings\n'
+        self.manager.config.write_bytes(config)
+        self.release_version('0.2.1')
+        panel = self.bundle / 'plugin/Panel.qml'
+        panel.write_bytes(panel.read_bytes() + b'\n// changed widget generation\n')
+        candidate = self.new_manager()
+        before = self.tree()
+        with self.assertRaisesRegex(SetupError, 'Differing plugin code'):
+            candidate.update()
+        self.assertEqual(self.tree(), before)
+
+        candidate.uninstall()
+        self.assertIsNone(plugin.load_manifest(self.home))
+        self.assertFalse(self.transport.active or self.transport.enabled)
+        self.assertEqual(candidate.state.read_bytes(), saved)
+        self.assertEqual(candidate.config.read_bytes(), config)
+
+        # Model a fresh shell registry before publishing the replacement bytes.
+        self.activation = Activation()
+        candidate = self.new_manager()
+        candidate.install(enable_widget=True)
+        self.assertEqual(candidate._version(), '0.2.1')
+        self.assertEqual(candidate.config.read_bytes(), config)
+        self.assertEqual(candidate.state.read_bytes(), saved)
+        self.assertEqual(candidate._wallpaper(), str(self.image))
+        self.assertTrue(self.transport.active and self.transport.enabled)
+        self.assertEqual(self.activation.activations, 1)
+        self.assertEqual((self.home / plugin.DESTINATION / 'plugin/Panel.qml').read_bytes(), panel.read_bytes())
+
     def test_plugin_only_uninstall_never_stops_or_disables_unowned_service(self):
         plugin.run('install', self.home, self.bundle)
         self.transport.active = True
