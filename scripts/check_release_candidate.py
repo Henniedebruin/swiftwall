@@ -462,6 +462,9 @@ def check_candidate(archive, checksums, version, source_commit, evidence=None):
         require(verified == inventory and verified['source_commit'] == source_commit
                 and verified['target'] == TARGET, 'Release source commit/target identity mismatch')
         env = clean_environment(root)
+        shell = Path(env['HOME']) / '.config/omarchy/shell.json'
+        shell.parent.mkdir(mode=0o700, parents=True)
+        shell.write_text('{"plugins":[],"disabledPlugins":[]}\n', encoding='utf-8')
         initial_user_tree = user_tree(env)
         cwd = root / 'unrelated'
         cwd.mkdir(mode=0o700)

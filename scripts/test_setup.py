@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -27,6 +28,32 @@ class WizardTests(unittest.TestCase):
 
     def test_noninteractive_requires_folders(self):
         with self.assertRaises(setup.SetupError): setup.first_run(self.args(yes=True), normalize=lambda p: p)
+
+    def test_interactive_pasted_paths_recover_only_accidental_leading_whitespace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / 'wall papers '
+            directory.mkdir()
+            (directory / 'a.png').touch()
+            local = Mock(return_value=subprocess.CompletedProcess([], 0, 'ext4\n', ''))
+            replies = iter(['  ' + str(directory), '\t~/wall papers ', '', '', ''])
+            with patch.dict(os.environ, {'HOME': temporary}):
+                result = setup.first_run(self.args(), lambda _: next(replies),
+                                         normalize=lambda p: setup.folder(p, local))
+            self.assertEqual(tomllib.loads(result.decode())['folders'], [str(directory)])
+
+    def test_literal_whitespace_path_and_explicit_folder_are_preserved(self):
+        literal = ' /wallpapers '
+        normalize = Mock(side_effect=lambda path: path if path == literal else self.fail(path))
+        replies = iter([literal, '', '', ''])
+        for args, prompt in ((self.args(), lambda _: next(replies)),
+                             (self.args(yes=True, folder=[literal]), Mock(side_effect=AssertionError))):
+            result = setup.first_run(args, prompt, normalize=normalize)
+            self.assertEqual(tomllib.loads(result.decode())['folders'], [literal])
+        self.assertTrue(all(call.args == (literal,) for call in normalize.call_args_list))
+        with self.assertRaises(FileNotFoundError):
+            setup.first_run(self.args(yes=True, folder=[literal]),
+                            normalize=Mock(side_effect=FileNotFoundError))
 
     def test_explicit_interval_and_selection(self):
         result = setup.first_run(self.args(yes=True, folder=['/fixture'], interval=600, selection='sequential'), normalize=lambda p: p)
@@ -114,6 +141,40 @@ class WizardTests(unittest.TestCase):
         with patch.object(setup, 'environment', return_value={}), patch.object(setup, 'SetupManager', return_value=manager), patch.object(setup, 'dependencies'), patch.object(setup, 'widget_connection', return_value={}), patch.object(setup.os, 'geteuid', return_value=1000):
             self.assertEqual(setup.main(['status']), 0)
         manager.healthy.assert_called_once_with('0.2.0-dev', allow_inherited=True)
+
+    def test_widget_acceptance_failure_reports_cause_and_rollback_outcome(self):
+        from contextlib import nullcontext
+
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary)
+            (bundle / 'release.json').write_text('{"version":"0.2.1"}')
+            for rollback in ({'restored': True}, OSError('API_SECRET=fixture')):
+                with self.subTest(rollback=rollback):
+                    manager = Mock()
+                    manager.plan.return_value = {'engine_owned': False, 'plugin_owned': False}
+                    manager.install.return_value = {'backup': '/private/checkpoint'}
+                    if isinstance(rollback, Exception):
+                        manager.rollback.side_effect = rollback
+                    else:
+                        manager.rollback.return_value = rollback
+                    errors = io.StringIO()
+                    with (patch.object(setup, 'environment', return_value={}),
+                          patch.object(setup, 'SetupManager', return_value=manager),
+                          patch.object(setup, 'dependencies'),
+                          patch.object(setup, 'bundle_for', return_value=nullcontext(bundle)),
+                          patch.object(setup, 'binary_version', return_value='0.2.1'),
+                          patch.object(setup.os, 'geteuid', return_value=1000),
+                          patch.object(setup, 'wait_widget_connection', return_value={}),
+                          patch.object(setup.sys, 'stdout', io.StringIO()),
+                          patch.object(setup.sys, 'stderr', errors)):
+                        answers = iter(('install', 'n'))
+                        self.assertEqual(setup.main(['install', '--enable-widget'], lambda _: next(answers)), 1)
+                    message = errors.getvalue()
+                    self.assertIn('confirming manual widget acceptance: Manual widget acceptance not confirmed', message)
+                    self.assertIn('/private/checkpoint', message)
+                    self.assertIn('recovery incomplete' if isinstance(rollback, Exception) else 'recovered', message)
+                    self.assertNotIn('API_SECRET', message)
+                    manager.rollback.assert_called_once_with()
 
     def test_bundle_verification_precedes_use(self):
         with tempfile.TemporaryDirectory() as temporary:

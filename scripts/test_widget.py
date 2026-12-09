@@ -171,6 +171,7 @@ def main():
             "SWIFTWALL_OMARCHY_COMMAND": str(root / "bin/fake-omarchy"),
             "TEST_ROOT": str(root), "TEST_EXTRA_FOLDER": str(extra),
             "TEST_FOLDER_URL": extra.as_uri(),
+            "TEST_FOLDER_PARENT_URL": root.as_uri(),
             "TEST_UNICODE_IMAGE": str(extra / "café 雪 😀.png"),
             "TEST_LEGACY_SOCKET": str(root / "legacy.sock"),
             "TEST_FRAGMENT_SOCKET": str(root / "fragment.sock"),

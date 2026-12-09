@@ -1,8 +1,8 @@
 # Validation and acceptance scope
 
-This page records the historical **v0.1 milestone**, not the current installation.
-See [V02.md](V02.md) for the v0.2 widget, protocol, local-deployment boundaries and
-current validation commands. Machine-specific acceptance reports are not versioned.
+This page records the scope of the **v0.2.1 local candidate** and the historical
+**v0.1 milestone**. See [V02.md](V02.md) for the v0.2 widget, protocol, and
+local-deployment boundaries. Machine-specific acceptance reports are not versioned.
 The separate [public-readiness review](PUBLIC_READINESS.md) records the current
 hardening checks and sandbox blockers; historical live passes are not new evidence.
 
@@ -11,6 +11,56 @@ Omarchy acceptance test, and a production user-service deployment verification.
 This document describes the technical coverage without including personal
 collection paths, filenames, wallpaper hashes, host identifiers or screenshots.
 Machine-specific reports and raw evidence are intentionally not versioned.
+
+## v0.2.1 candidate
+
+The lifecycle regressions cover read-only status and planning with empty plugin
+lists, genuine ownership conflicts, startup with retained state, and rollback.
+The scripted activation suite replays a disabled widget appearing between registry
+reads and verifies refusal on unrelated changes, malformed state, or a discovery
+deadline. Setup uses at most one rescan and one enable request per attempt.
+
+For a fresh install with newly supplied configuration, the installer verifies
+legitimate retained-state changes with the same collection scan and reconciliation
+used at startup. It compares expected membership, surviving history and cursor,
+and the shuffle bag. When adding candidates causes a shuffle, it checks bag
+membership and multiplicity. This verification is read-only and bounded. Changing
+the collection during verification can trigger rollback. Owned updates and
+installs reusing an existing config keep strict pause and carousel preservation.
+
+The extracted-archive smoke verifies the installer inventory, offline launcher,
+daemon IPC and restart persistence in a disposable home. The setup rehearsal uses
+real disposable user units and private fixtures. It covers an activation failure,
+a retry with fewer folders and activation declined, restart persistence, and
+exact restoration of the original state. Widget activation there uses a private
+registry and bar simulator. Native Omarchy activation and the graphical panel
+remain separate acceptance steps.
+
+### Native acceptance after approval
+
+1. Verify the candidate's `SHA256SUMS`, extract to a new directory, and run
+   `./swiftwall-setup status` and `./swiftwall-setup install --dry-run` in the
+   logged-in Omarchy session. Use the machine's existing shell config as the
+   baseline. Record the wallpaper link, unrelated bar entries, and service state.
+2. Install with a disposable image collection, a long interval, and widget
+   activation declined. Check status, daemon health, and the unchanged bar. Restart
+   the SwiftWall user service and confirm carousel persistence. Use the bundled
+   uninstall with its default data retention between fresh install scenarios.
+3. On a fresh setup, enable the widget. Verify one SwiftWall entry and the original
+   placement of unrelated widgets. Open the panel, confirm that the countdown
+   updates, and exercise Pause/Resume and the native picker with disposable folders.
+   Record the remaining countdown just before Pause and just after Resume. In the
+   chooser, open the target directory before choosing **Use this folder**. Confirm
+   the exact path and image counts before saving. Repeat with a fixture parent
+   that contains images only in subfolders and verify that the draft stays unchanged.
+4. To exercise the retry, decline manual panel acceptance after an enabled install
+   reaches that prompt. Check that setup reports the failure and restores the
+   previous owned state. If the attempt began without a config or retained state,
+   rerun with a smaller fixture collection and decline activation. Verify the
+   retained-state backup, reconciled membership, and absence of new widget placement.
+
+The offscreen picker harness uses a disposable process terminated by SIGKILL to
+exercise crash-exit handling without generating a systemd crash notification.
 
 ## Automated checks
 

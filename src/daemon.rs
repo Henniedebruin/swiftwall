@@ -40,6 +40,7 @@ struct Engine {
     state: State,
     paths: Vec<PathBuf>,
     deadline: Option<Instant>,
+    paused_remaining: Option<Duration>,
     error: Option<String>,
     warnings: Vec<String>,
     scanning: bool,
@@ -72,6 +73,7 @@ impl Engine {
             state,
             paths: vec![],
             deadline: None,
+            paused_remaining: None,
             error: None,
             warnings: vec![],
             scanning: false,
@@ -98,15 +100,45 @@ impl Engine {
         this
     }
     fn reset(&mut self, now: Instant) {
+        self.paused_remaining = None;
         self.deadline = if self.state.paused || self.state.protective_suspension.is_some() {
             None
         } else {
             Some(now + Duration::from_secs(self.config.interval_seconds))
         };
     }
+    fn pause(&mut self, now: Instant) {
+        if !self.state.paused {
+            self.paused_remaining = self
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(now));
+        }
+        self.state.paused = true;
+        self.deadline = None;
+    }
+
+    fn resume(&mut self, observed: PathBuf, now: Instant) -> &'static str {
+        let preserve = self.state.paused
+            && self.state.protective_suspension.is_none()
+            && self.state.observed.as_ref() == Some(&observed);
+        let remaining = self.paused_remaining.take().filter(|_| preserve);
+        self.state.observed = Some(observed);
+        self.state.paused = false;
+        self.state.protective_suspension = None;
+        self.error = None;
+        if let Some(remaining) = remaining {
+            self.deadline = Some(now + remaining);
+            "resumed with the remaining interval"
+        } else {
+            self.reset(now);
+            "resumed with a full interval"
+        }
+    }
+
     fn suspend(&mut self, reason: String) {
         self.state.protective_suspension = Some(reason);
         self.deadline = None;
+        self.paused_remaining = None;
     }
     /// Returns true only for a newly observed external state (not our own request).
     fn reconcile(&mut self, observed: Option<PathBuf>, now: Instant) -> bool {
@@ -167,6 +199,7 @@ impl Engine {
             "interval_seconds":self.config.interval_seconds,"selection":self.config.selection,
             "eligible_images":self.paths.len(),"scanning":self.scanning || self.scan_dirty,"applying":self.flight.is_some(),
             "next_change_in_seconds":if reason.is_none() {self.deadline.map(|d|d.saturating_duration_since(now).as_secs_f64())}else{None},
+            "paused_remaining_seconds":self.paused_remaining.map(|remaining| remaining.as_secs_f64()),
             "no_schedule_reason":reason,"last_application_result":self.state.last_result,
             "visually_verified":"unknown","error":self.error,"warnings":self.warnings,
             "paused":self.state.paused,"protective_suspension":self.state.protective_suspension,
@@ -336,41 +369,69 @@ fn notify(tx: &Sender<Completion>, wake: &mut UnixStream, event: Completion) {
         let _ = wake.write(&[1]);
     }
 }
-fn scanner(rx: Receiver<(u64, Vec<PathBuf>)>, tx: Sender<Completion>, mut wake: UnixStream) {
-    let mut cache: HashMap<PathBuf, (Fingerprint, Result<(), String>)> = HashMap::new();
-    while let Ok((generation, roots)) = rx.recv() {
-        let mut result = collection::scan(&roots);
-        // Membership is canonical, while configured roots may be symlink aliases.
-        // Retain invalid candidates too: rescanning unchanged files must not retry
-        // their headers, even when a root's spelling differs from its target.
-        let discovered: std::collections::HashSet<_> = result.paths.iter().cloned().collect();
-        cache.retain(|path, _| discovered.contains(path));
-        result.paths.retain(|path| {
-            let fingerprint = match collection::fingerprint(path) {
-                Ok(f) => f,
-                Err(e) => {
-                    result.warnings.push(e);
-                    return false;
-                }
-            };
-            let valid = match cache.get(path) {
-                Some((old, valid)) if old == &fingerprint => valid.clone(),
-                _ => {
-                    let valid = collection::validate(path).map(|_| ());
-                    cache.insert(path.clone(), (fingerprint, valid.clone()));
-                    valid
-                }
-            };
-            if let Err(e) = valid {
+fn scan_collection(
+    roots: &[PathBuf],
+    cache: &mut HashMap<PathBuf, (Fingerprint, Result<(), String>)>,
+) -> ScanResult {
+    let mut result = collection::scan(roots);
+    // Membership is canonical, while configured roots may be symlink aliases.
+    // Retain invalid candidates too: rescanning unchanged files must not retry
+    // their headers, even when a root's spelling differs from its target.
+    let discovered: std::collections::HashSet<_> = result.paths.iter().cloned().collect();
+    cache.retain(|path, _| discovered.contains(path));
+    result.paths.retain(|path| {
+        let fingerprint = match collection::fingerprint(path) {
+            Ok(f) => f,
+            Err(e) => {
                 result.warnings.push(e);
-                false
-            } else {
-                true
+                return false;
             }
-        });
+        };
+        let valid = match cache.get(path) {
+            Some((old, valid)) if old == &fingerprint => valid.clone(),
+            _ => {
+                let valid = collection::validate(path).map(|_| ());
+                cache.insert(path.clone(), (fingerprint, valid.clone()));
+                valid
+            }
+        };
+        if let Err(e) = valid {
+            result.warnings.push(e);
+            false
+        } else {
+            true
+        }
+    });
+    result
+}
 
+fn scanner(rx: Receiver<(u64, Vec<PathBuf>)>, tx: Sender<Completion>, mut wake: UnixStream) {
+    let mut cache = HashMap::new();
+    while let Ok((generation, roots)) = rx.recv() {
+        let result = scan_collection(&roots, &mut cache);
         notify(&tx, &mut wake, Completion::Scan(generation, result));
     }
+}
+
+/// Setup uses this read-only check only when a fresh config changes retained state.
+pub fn verify_setup_reconciliation(
+    locations: &Locations,
+    original: impl std::io::Read,
+) -> Result<(), String> {
+    let before = State::read(original)?;
+    let after = State::load(&locations.state)?;
+    let config = Config::load(&locations.config)?;
+    let candidates = scan_collection(&config.folders, &mut HashMap::new());
+    if before.paused != after.paused
+        || !before
+            .carousel
+            .matches_reconciliation(after.carousel, &candidates.paths)
+    {
+        return Err(
+            "Startup state does not match the retained carousel and configured collection".into(),
+        );
+    }
+    Ok(())
 }
 fn request_scan(engine: &mut Engine) {
     engine.generation += 1;
@@ -1520,8 +1581,7 @@ fn command_response(
     }
     let result: Result<&str, String> = (|| match command {
         "pause" => {
-            engine.state.paused = true;
-            engine.deadline = None;
+            engine.pause(Instant::now());
             Ok("paused; an in-flight application is not undone")
         }
         "resume" => {
@@ -1530,12 +1590,7 @@ fn command_response(
             }
             let observed =
                 observe(&locations.background)?.ok_or("Background link is unavailable")?;
-            engine.state.observed = Some(observed);
-            engine.state.paused = false;
-            engine.state.protective_suspension = None;
-            engine.error = None;
-            engine.reset(Instant::now());
-            Ok("resumed with a full interval")
+            Ok(engine.resume(observed, Instant::now()))
         }
         "next" | "previous" => {
             apply(
@@ -2282,6 +2337,77 @@ mod tests {
         let response = finish_config(Ok(noop), &mut engine, &mut control, &mut watcher);
         assert_eq!(response["config_durability"], "directory sync failed");
         assert_eq!(control.revision, revision);
+    }
+
+    #[test]
+    fn pause_freezes_remaining_time_and_resume_uses_it_once() {
+        let now = Instant::now();
+        let wallpaper = PathBuf::from("/wall.png");
+        let mut engine = Engine::new(
+            Config::default(),
+            State::default(),
+            Some(wallpaper.clone()),
+            now,
+        );
+        let original = engine.deadline.unwrap();
+        let paused_at = now + Duration::from_secs(45);
+        let resumed_at = paused_at + Duration::from_secs(600);
+        engine.pause(paused_at);
+        engine.pause(paused_at + Duration::from_secs(20));
+        assert!(engine.state.paused && engine.deadline.is_none());
+        for observation in [paused_at, resumed_at] {
+            let status = engine.status(observation);
+            assert!(status["next_change_in_seconds"].is_null());
+            assert_eq!(status["paused_remaining_seconds"].as_f64(), Some(255.0));
+        }
+        assert_eq!(
+            engine.resume(wallpaper.clone(), resumed_at),
+            "resumed with the remaining interval"
+        );
+        assert_eq!(engine.deadline, Some(resumed_at + (original - paused_at)));
+        assert!(engine.status(resumed_at)["paused_remaining_seconds"].is_null());
+        assert_eq!(
+            engine.resume(wallpaper, resumed_at),
+            "resumed with a full interval"
+        );
+        assert_eq!(engine.deadline, Some(resumed_at + Duration::from_secs(300)));
+    }
+
+    #[test]
+    fn changing_wallpaper_or_recovering_while_paused_discards_the_frozen_time() {
+        let now = Instant::now();
+        let mut wallpaper = PathBuf::from("/wall.png");
+        let mut engine = Engine::new(
+            Config::default(),
+            State::default(),
+            Some(wallpaper.clone()),
+            now,
+        );
+        for change in ["observed", "unobserved", "protective", "settings"] {
+            engine.reset(now);
+            engine.pause(now + Duration::from_secs(80));
+            match change {
+                "observed" => {
+                    wallpaper = "/manual.png".into();
+                    assert!(engine.reconcile(Some(wallpaper.clone()), now));
+                }
+                "unobserved" => wallpaper = "/offline.png".into(),
+                "protective" => engine.suspend("fixture safety stop".into()),
+                "settings" => {
+                    engine.config.interval_seconds = 500;
+                    engine.reset(now);
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                engine.resume(wallpaper.clone(), now),
+                "resumed with a full interval"
+            );
+            assert_eq!(
+                engine.deadline,
+                Some(now + Duration::from_secs(engine.config.interval_seconds))
+            );
+        }
     }
 
     #[test]

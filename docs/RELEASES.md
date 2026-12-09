@@ -5,6 +5,8 @@ This describes the release packaging contract for the published stable release.
 and `SHA256SUMS`; see the [publication record](PUBLICATION_0.2.0.md) and the
 [quick install](SETUP.md#stable-020-quick-install).
 Prebuilt installation requires no Rust compiler, Cargo or repository clone.
+The 0.2.1 repairs are a local release candidate. See the
+[validation scope and native acceptance procedure](VALIDATION.md#v021-candidate).
 
 The workflow can create **drafts only**, on an explicit `publish=true` manual
 request. It declares a `release-draft` environment, but the prior repository review

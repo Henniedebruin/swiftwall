@@ -59,10 +59,12 @@ class ScriptedRunner:
             stdout = json.dumps(value)
         self.steps.append((list(args), stdout, stderr, code, error, effect))
 
-    def snapshot(self, state=None):
+    def snapshot(self, state=None, *, first_registry=None):
         state = shell_state() if state is None else state
         registry = [{"id": key, "enabled": value} for key, value in state["registry"].items()]
-        self.expect(["omarchy-shell", "shell", "listPlugins"], value=registry)
+        first = registry if first_registry is None else [
+            {"id": key, "enabled": value} for key, value in first_registry.items()]
+        self.expect(["omarchy-shell", "shell", "listPlugins"], value=first)
         self.expect(["omarchy-shell", "shell", "listShellConfig"], value=state["config"])
         persisted = deepcopy(state["persisted"])
         self.expect(["omarchy-shell", "shell", "listPlugins"], value=registry,
@@ -70,7 +72,7 @@ class ScriptedRunner:
 
     def __call__(self, args, *, env, timeout, capture_output, text):
         self.test.assertEqual(env["OMARCHY_SHELL_IPC_TIMEOUT"], "10s")
-        self.test.assertEqual(timeout, 12)
+        self.test.assertTrue(0 < timeout <= activation.PROCESS_TIMEOUT)
         self.test.assertTrue(capture_output)
         self.test.assertTrue(text)
         self.test.assertTrue(self.steps, f"Unexpected command: {args}")
@@ -177,7 +179,7 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(self.env["OMARCHY_SHELL_IPC_TIMEOUT"], "2s")
         self.assert_no_retry()
         commands = [event for event in self.events() if event["event"] == "command"]
-        self.assertTrue(all(event["ipc_timeout"] == "10s" and event["process_timeout"] == 12
+        self.assertTrue(all(event["ipc_timeout"] == "10s" and 0 < event["process_timeout"] <= 12
                             for event in commands))
 
     def test_committed_command_error_is_success_without_retry(self):
@@ -419,6 +421,64 @@ class ActivationTests(unittest.TestCase):
         self.assertNotIn(ENABLE, self.runner.calls)
         self.assert_activation_blocked()
 
+    def test_discovery_settles_after_disabled_widget_appears_between_reads(self):
+        before = shell_state()
+        del before["registry"][PLUGIN]
+        self.attempt_start = 0
+        self.runner.snapshot(before)
+        self.runner.expect(["omarchy", "plugin", "validate",
+                            str(self.root / ".config/omarchy/plugins" / PLUGIN)])
+        self.runner.expect(RESCAN)
+        self.runner.snapshot(before)
+        self.runner.snapshot(first_registry=before["registry"])
+        self.runner.snapshot()
+        self.runner.expect(ENABLE)
+        self.runner.snapshot(shell_state(True))
+        self.assertEqual(self.subject.activate().state, "success")
+        self.assertEqual(self.runner.calls.count(RESCAN), 1)
+        self.assert_no_retry()
+
+    def test_discovery_deadline_expires_without_enable_or_rescan_retry(self):
+        before = shell_state()
+        del before["registry"][PLUGIN]
+        self.prepare(baseline=before, discovered=before)
+        now = [0]
+        with (mock.patch.object(activation.time, "monotonic", side_effect=lambda: now[0]),
+              mock.patch.object(activation.time, "sleep",
+                                side_effect=lambda delay: now.__setitem__(0, now[0] + delay)),
+              mock.patch.object(activation, "DISCOVERY_TIMEOUT", 0.1)):
+            outcome = self.failure("ambiguous", transport="ok")
+        self.assertIn("timed out", outcome.detail)
+        self.assertEqual(self.runner.calls.count(RESCAN), 1)
+        self.assertNotIn(ENABLE, self.runner.calls)
+        self.assertNotIn(DISABLE, self.runner.calls)
+
+    def test_discovery_never_retries_an_unrelated_registry_or_config_change(self):
+        for drift in ("registry", "effective", "persisted", "malformed", "enabled"):
+            with self.subTest(drift=drift):
+                self.new_subject()
+                before = shell_state()
+                del before["registry"][PLUGIN]
+                self.runner.snapshot(before)
+                self.runner.expect(["omarchy", "plugin", "validate",
+                                    str(self.root / ".config/omarchy/plugins" / PLUGIN)])
+                self.runner.expect(RESCAN)
+                after = shell_state()
+                if drift == "registry":
+                    after["registry"][NEWS] = False
+                elif drift == "effective":
+                    after["config"]["theme"] = "edited"
+                elif drift == "persisted":
+                    after["persisted"]["theme"] = "edited"
+                elif drift == "malformed":
+                    after["config"]["bar"]["layout"] = None
+                elif drift == "enabled":
+                    after["registry"][PLUGIN] = True
+                self.runner.snapshot(after, first_registry=before["registry"])
+                self.failure("ambiguous", transport="ok")
+                self.assertNotIn(ENABLE, self.runner.calls)
+                self.assertNotIn(DISABLE, self.runner.calls)
+
     def test_partial_after_discovery_aborts_without_enable(self):
         registry_only = shell_state()
         registry_only["registry"][PLUGIN] = True
@@ -616,6 +676,14 @@ class ActivationTests(unittest.TestCase):
         self.runner.snapshot()
         outcome = self.subject.deactivate()
         self.assertEqual((outcome.state, outcome.transport), ("success", "not-needed"))
+        self.assertNotIn(DISABLE, self.runner.calls)
+
+    def test_cleanup_does_not_send_disable_when_unrelated_state_has_drifted(self):
+        self.subject.baseline = shell_state()
+        changed = shell_state(True)
+        changed["registry"][NEWS] = False
+        self.runner.snapshot(changed)
+        self.failure("ambiguous", self.subject.deactivate, "not-sent")
         self.assertNotIn(DISABLE, self.runner.calls)
 
 

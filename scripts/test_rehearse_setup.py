@@ -340,7 +340,8 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(changed, original)
         self.assertEqual((rehearsal.ROOT / 'manifest.json').read_bytes(), original_bytes)
         self.assertIn('metadata-only', rehearsal.CASES)
-        self.assertEqual(len(rehearsal.CASES), 8)
+        self.assertIn('changed-folders', rehearsal.CASES)
+        self.assertEqual(len(rehearsal.CASES), 9)
         self.run_mock.assert_not_called()
 
     def test_metadata_candidate_refuses_missing_or_nonstring_description(self):

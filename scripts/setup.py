@@ -13,7 +13,7 @@ import time
 
 from release_bundle import binary_version, validate_version
 from setup_download import DownloadError, fetch_release, verify_directory
-from setup_support import SetupError, SetupManager
+from setup_support import SetupError, SetupManager, failure_diagnostic
 
 SOURCE = Path(__file__).resolve().parents[1]
 LOCAL_FS = frozenset(('ext2', 'ext3', 'ext4', 'btrfs', 'xfs', 'f2fs', 'zfs', 'tmpfs',
@@ -93,7 +93,14 @@ def first_run(args, prompt=input, normalize=folder):
             if not value:
                 break
             try:
-                roots.append(normalize(value))
+                try:
+                    path = normalize(value)
+                except FileNotFoundError:
+                    candidate = value.lstrip(' \t')
+                    if candidate == value or not candidate.startswith(('/', '~/')):
+                        raise
+                    path = normalize(candidate)
+                roots.append(path)
             except (OSError, RuntimeError, ValueError) as exc:
                 print('Folder rejected: ' + str(exc))
     if not roots:
@@ -233,6 +240,9 @@ def main(argv=None, prompt=input):
                     raise SetupError('Existing installation has missing configuration; recover it before updating')
                 new_config = first_run(args, prompt)
                 print(new_config.decode())
+                if manager.state.exists():
+                    print('Setup will reconcile retained carousel history and the shuffle bag with the selected folders. '
+                          'The exact original state is backed up and restored if installation fails.')
             enable = args.enable_widget
             if not proposed['plugin_owned'] and not args.yes and not enable:
                 enable = prompt('Enable the SwiftWall bar widget? [y/N]: ').lower() == 'y'
@@ -242,6 +252,7 @@ def main(argv=None, prompt=input):
                 print('Cancelled; no installation changes made.')
                 return 0
             report = manager.install(config_bytes=new_config, enable_widget=enable) if args.operation == 'install' else manager.update(enable_widget=enable)
+            phase = 'checking the widget connection'
             try:
                 check_widget = enable
                 if proposed['plugin_owned'] and manager.service.state().get('ActiveState') == 'active':
@@ -250,13 +261,26 @@ def main(argv=None, prompt=input):
                 if check_widget:
                     report['widget'] = wait_widget_connection(manager)
                     if not args.yes:
+                        phase = 'confirming manual widget acceptance'
                         if prompt('Open the panel. Does its countdown work and do Pause/Resume controls respond? [y/N]: ').lower() != 'y':
                             raise SetupError('Manual widget acceptance not confirmed')
                     else:
                         report['manual_acceptance'] = 'pending: --yes cannot confirm actual panel behaviour'
-            except (Exception, KeyboardInterrupt):
-                manager.rollback()
-                raise
+            except (Exception, KeyboardInterrupt) as exc:
+                failure = f'{args.operation} failed while {phase}: {failure_diagnostic(exc)}'
+                backup = report.get('backup')
+                try:
+                    recovery = manager.rollback()
+                    if not recovery.get('restored'):
+                        raise SetupError('No usable rollback checkpoint')
+                except (Exception, KeyboardInterrupt) as recovery_error:
+                    raise SetupError(f'{failure}; recovery incomplete: {failure_diagnostic(recovery_error)}; '
+                                     f'independent backup: {backup}') from exc
+                message = f'{failure}; original owned files/service recovered; backup: {backup}'
+                if isinstance(exc, (EOFError, KeyboardInterrupt)):
+                    print('SwiftWall setup: ' + message, file=sys.stderr)
+                    return 130
+                raise SetupError(message) from exc
             print(json.dumps(report, indent=2))
             print('Keep this extracted setup bundle for status/update/uninstall. No helper is silently copied into PATH.')
             return 0

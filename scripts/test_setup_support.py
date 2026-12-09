@@ -65,6 +65,7 @@ class Transport:
         self.fail_reload = False
         self.secret_query = False
         self.on_start: Callable[[], None] | None = None
+        self.reconciliation_input: bytes | None = None
         self.fail_stop = 0
         self.fail_start = False
         self.fail_enable = False
@@ -87,6 +88,10 @@ class Transport:
     def __call__(self, args, **kwargs):
         self.calls.append((list(args), kwargs))
         if args[0] != 'systemctl':
+            if args[1:] == ['verify-setup-reconciliation']:
+                accepted = (self.reconciliation_input is not None
+                            and kwargs['input'] == self.reconciliation_input)
+                return subprocess.CompletedProcess(args, 0 if accepted else 1, b'', b'')
             matches_version = self.fail_hello is True or f'VERSION = "{self.fail_hello}"' in Path(args[0]).read_text()
             if self.fail_hello and matches_version and 'request' in args and json.loads(args[-1])['op'] == 'hello':
                 self.fail_hello = False
@@ -220,7 +225,7 @@ class SetupTests(unittest.TestCase):
         (self.bundle / 'packaging').mkdir()
         shutil.copyfile(engine.UNIT_SOURCE, self.bundle / 'packaging/swiftwall.service')
         (self.bundle / 'release.json').write_text('{}')  # Upstream verifier is outside this API.
-        self.version('0.2.0')
+        self.release_version('0.2.0')
         setter = self.home / 'fake-setter'
         setter.write_text('#!/bin/sh\nexit 0\n')
         setter.chmod(0o700)
@@ -300,6 +305,99 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(check[1]['env']['SWIFTWALL_CONFIG'], str(self.manager.config))
         self.assertFalse(Path(check[1]['env']['SWIFTWALL_CONFIG']).exists())
         self.assertEqual(self.manager._wallpaper(), str(self.image))
+
+    def test_retry_with_changed_folders_reconciles_retained_state_without_activation(self):
+        self.activation.fail = True
+        self.transport.on_start = lambda: self.state()
+        with self.assertRaisesRegex(SetupError, 'while activating the widget.*recovered'):
+            self.manager.install(CONFIG, enable_widget=True)
+        retained = self.manager.state.read_bytes()
+        self.assertFalse(self.manager.config.exists())
+        self.assertFalse(self.transport.active)
+
+        self.transport.reconciliation_input = retained
+        changed = b'interval_seconds = 300\nselection = "shuffle"\nfolders = ["/subset"]\n'
+        self.transport.on_start = lambda: self.state(carousel={
+            'paths': ['a', 'c'], 'bag': ['c', 'a'], 'history': ['a'], 'cursor': 0})
+        calls = self.activation.activations
+        with patch.object(self.manager, '_controller', side_effect=AssertionError('Widget declined')):
+            result = self.manager.install(changed, enable_widget=False)
+        self.assertEqual(self.activation.activations, calls)
+        self.assertEqual(self.manager.config.read_bytes(), changed)
+        self.assertEqual(json.loads(self.manager.state.read_bytes())['carousel']['history'], ['a'])
+        self.assertTrue(self.transport.active and self.transport.enabled)
+        self.assertEqual(self.manager._wallpaper(), str(self.image))
+        backup = json.loads(Path(result['backup']).read_bytes())
+        self.assertEqual(base64.b64decode(backup['files'][str(self.manager.state)]['data']), retained)
+
+        # The wizard can reject the install after SetupManager has returned success.
+        self.assertTrue(self.manager.rollback()['restored'])
+        self.assertEqual(self.manager.state.read_bytes(), retained)
+        self.assertFalse(self.manager.config.exists())
+        self.assertFalse(self.transport.active or self.transport.enabled)
+
+    def test_reconciled_retained_state_is_restored_when_autostart_commit_fails(self):
+        retained = self.state()
+        self.manager.state.chmod(0o640)
+        self.transport.reconciliation_input = retained
+        self.transport.on_start = lambda: self.state(carousel={
+            'paths': ['a'], 'bag': ['a'], 'history': ['a'], 'cursor': 0})
+        self.transport.fail_enable = True
+        with self.assertRaisesRegex(SetupError, 'while verifying service autostart.*recovered'):
+            self.install()
+        self.assertEqual(self.manager.state.read_bytes(), retained)
+        self.assertEqual(self.manager.state.stat().st_mode & 0o777, 0o640)
+        self.assertFalse(self.manager.config.exists())
+        self.assertFalse(self.transport.active or self.transport.enabled)
+
+    def test_fresh_install_rejects_unexpected_reconciliation_and_restores_state(self):
+        retained = self.state()
+        self.transport.on_start = lambda: self.state(carousel={
+            'paths': ['outside'], 'bag': ['outside'], 'history': [], 'cursor': None})
+        with self.assertRaisesRegex(SetupError, 'while verifying startup state.*expected reconciliation.*recovered'):
+            self.install()
+        self.assertEqual(self.manager.state.read_bytes(), retained)
+        self.assertFalse(self.manager.config.exists())
+
+    def test_fresh_install_reusing_config_requires_unchanged_carousel(self):
+        retained = self.state()
+        self.manager.config.parent.mkdir(parents=True)
+        self.manager.config.write_bytes(CONFIG)
+        self.transport.reconciliation_input = retained
+        self.transport.on_start = lambda: self.state(carousel={
+            'paths': ['a'], 'bag': ['a'], 'history': ['a'], 'cursor': 0})
+        with self.assertRaisesRegex(SetupError, 'Startup changed pause/history state.*recovered'):
+            self.manager.install()
+        self.assertEqual(self.manager.state.read_bytes(), retained)
+        self.assertEqual(self.manager.config.read_bytes(), CONFIG)
+        self.assertFalse(any('verify-setup-reconciliation' in a for a, _ in self.transport.calls))
+
+    def test_completion_evidence_failure_still_recovers(self):
+        retained = self.state()
+        record = self.manager.record
+        def fail_completion(event, **fields):
+            if event == 'setup-complete':
+                raise OSError('fixture private evidence failure')
+            record(event, **fields)
+        with (patch.object(self.manager, 'record', side_effect=fail_completion),
+              self.assertRaisesRegex(SetupError, 'while recording setup completion: OSError.*recovered')):
+            self.install()
+        self.assertEqual(self.manager.state.read_bytes(), retained)
+        self.assertIsNone(self.manager.checkpoint)
+        self.assertFalse(self.transport.active or self.transport.enabled)
+
+    def test_install_and_status_accept_empty_plugin_arrays_without_editing_shell_json(self):
+        shell = self.home / '.config/omarchy/shell.json'
+        shell.parent.mkdir(parents=True)
+        original = b'{"plugins":[],"disabledPlugins":[],"bar":{"layout":{"right":[{"id":"clock"}]}}}\n'
+        shell.write_bytes(original)
+        self.assertFalse(self.manager.plan('install')['plugin_owned'])
+        self.assertFalse(self.manager.status()['engine_owned'])
+        self.assertFalse(self.transport.calls)
+        self.install()
+        self.assertTrue(self.manager.status()['engine_owned'])
+        self.assertEqual(shell.read_bytes(), original)
+        self.assertEqual(self.activation.activations, 0)
 
     def test_first_install_rollback_removes_owned_files_only(self):
         self.install(widget=True)

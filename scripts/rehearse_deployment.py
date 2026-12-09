@@ -537,7 +537,10 @@ if args[1] == "enable" and state["case"] == "activation-timeout-complete":
         require(argv in allowed, "non-private activation command forbidden")
         expected = dict(self.env, REHEARSAL_OMARCHY_STATE=str(self.activation_state),
                         OMARCHY_SHELL_IPC_TIMEOUT="10s")
-        require(env == expected and timeout == plugin_activation.PROCESS_TIMEOUT,
+        read_only = argv[:2] == ["omarchy-shell", "shell"] and argv[2] in {"listPlugins", "listShellConfig"}
+        timeout_valid = (0 < timeout <= plugin_activation.PROCESS_TIMEOUT if read_only
+                         else timeout == plugin_activation.PROCESS_TIMEOUT)
+        require(env == expected and timeout_valid,
                 "non-private activation environment/deadline forbidden")
         executable = self.root / ("fake-omarchy" if argv[0] == "omarchy" else "fake-omarchy-shell")
         require(self.root.resolve(strict=True) == self.root and executable.is_file()

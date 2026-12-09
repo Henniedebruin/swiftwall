@@ -66,7 +66,7 @@ from setup_support import SetupManager, SetupError
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = ('fresh', 'v01-update-rollback', 'identical-update', 'readiness',
-         'installer', 'activation', 'generated-unit', 'metadata-only')
+         'installer', 'activation', 'generated-unit', 'metadata-only', 'changed-folders')
 CONTRACT_KEYS = frozenset({'HOME', 'XDG_RUNTIME_DIR', 'SWIFTWALL_CONFIG',
                            'SWIFTWALL_STATE_DIR', 'SWIFTWALL_RUNTIME_DIR',
                            'SWIFTWALL_BACKGROUND_LINK', 'SWIFTWALL_OMARCHY_COMMAND'})
@@ -279,7 +279,8 @@ class GuardedRunner:
         cfg = Path(env.get('SWIFTWALL_CONFIG', ''))
         require(cfg.is_absolute() and cfg.is_relative_to(f.home) and '..' not in cfg.parts,
                 'Config must be private')
-        require(args[1:] in [['--version'], ['check-config'], ['status'], ['next'], ['pause']]
+        require(args[1:] in [['--version'], ['check-config'], ['status'], ['next'], ['pause'],
+                             ['verify-setup-reconciliation']]
                 or (len(args) == 3 and args[1] == 'request'
                     and json.loads(args[2]).get('op') in {'status', 'hello'}), 'Forbidden engine command')
         return args
@@ -287,6 +288,9 @@ class GuardedRunner:
     def __call__(self, args, **kwargs):
         require(not kwargs.get('shell'), 'Shell execution forbidden')
         args = self.validate(args, kwargs.get('env'))
+        verification = args[1:] == ['verify-setup-reconciliation']
+        if verification:
+            require(isinstance(kwargs.get('input'), bytes), 'Expected private checkpoint on stdin')
         manager = args[0] == 'systemctl'
         bus = args[0] == 'busctl'
         if manager or bus:
@@ -324,7 +328,7 @@ class GuardedRunner:
             result = subprocess.CompletedProcess(args, 1, '', 'Daemon unavailable (injected readiness)')
         query = manager and args[2] == 'show'
         requested = set(args[5::2]) if query else set()
-        present = {line.split('=', 1)[0] for line in (result.stdout or '').splitlines() if '=' in line}
+        present = {line.split('=', 1)[0] for line in result.stdout.splitlines() if '=' in line} if query else set()
         self.f.record('command', argv=args, returncode=result.returncode, masked_readiness=masked,
                               injected_readiness_delay=readiness_delay,
                       **({'output_omitted': True,
@@ -333,6 +337,7 @@ class GuardedRunner:
                                                    and result.stdout.strip() == 'a(sb) 0')} if bus else
                          {'returned_properties': sorted(requested & present),
                           'missing_properties': sorted(requested - present)} if query else
+                         {'checkpoint_and_output_omitted': True} if verification else
                          {'stdout': result.stdout, 'stderr': result.stderr}))
         return result
 
@@ -405,6 +410,12 @@ class Rehearsal:
         for number in range(8):
             (self.home / f'images/{number}.png').write_bytes(png())
         self.images = {str(p): digest(p) for p in sorted((self.home / 'images').iterdir())}
+        if self.case == 'changed-folders':
+            self.extra = self.home / 'extra-images'
+            self.extra.mkdir(mode=0o700)
+            extra_image = self.extra / '1.png'
+            extra_image.write_bytes(png())
+            self.images[str(extra_image)] = digest(extra_image)
         background = Path(self.env['SWIFTWALL_BACKGROUND_LINK'])
         background.symlink_to(next(iter(self.images)))
         setter = Path(self.env['SWIFTWALL_OMARCHY_COMMAND'])
@@ -656,6 +667,8 @@ class Rehearsal:
         assert m is not None
         if self.case == 'metadata-only':
             self.metadata_update()
+        elif self.case == 'changed-folders':
+            self.changed_folders()
         elif self.case in {'fresh', 'activation', 'generated-unit'}:
             before = os.readlink(m.background)
             self.activation.fail = self.case == 'activation'
@@ -720,6 +733,51 @@ class Rehearsal:
             self.uninstall(remove_data=self.case == 'identical-update')
         self.verify_images()
         self.record('case-passed')
+
+    def changed_folders(self):
+        m = self.manager
+        assert m is not None
+        shell = self.home / '.config/omarchy/shell.json'
+        shell.parent.mkdir(mode=0o700)
+        original_shell = b'{"plugins":[],"disabledPlugins":[]}\n'
+        shell.write_bytes(original_shell)
+        original_wallpaper = os.readlink(m.background)
+        broad = ('interval_seconds = 3600\nselection = "shuffle"\nfolders = '
+                 + json.dumps([str(self.home / 'images'), str(self.extra)]) + '\n').encode()
+        self.activation.fail = True
+        self.expect_failure(lambda: m.install(broad, enable_widget=True), 'activation')
+        require(not m.config.exists() and not m.binary.exists(), 'Failed install left owned files')
+        original_state = m.state.read_bytes()
+        before = json.loads(original_state)
+        require(len(before['carousel']['paths']) == 9, 'First install did not retain its broad scan')
+        inactive = self.activation.snapshot()
+
+        m.install(self.config, enable_widget=False)
+        actual = self.preserved()
+        members = set(before['carousel']['paths']) - {str(self.extra / '1.png')}
+        require(set(actual['carousel']['paths']) == members
+                and actual['carousel']['bag'] == [p for p in before['carousel']['bag'] if p in members]
+                and actual['paused'] == before['paused'], 'Unexpected retained-state reconciliation')
+        require(self.activation.snapshot() == inactive and shell.read_bytes() == original_shell,
+                'Declined widget changed shell state')
+        require(actual['config'] == self.config and not actual['setter']
+                and actual['wallpaper'] == original_wallpaper, 'Unexpected config or wallpaper change')
+
+        self.ctl('stop')
+        self.ctl('start')
+        m.healthy(self.version)
+        require(self.preserved() == actual, 'Restart lost the reconciled carousel')
+        # The rehearsal adds --runtime to autostart; restore disabled before
+        # checking same-manager rollback under the normal setup contract.
+        self.ctl('disable')
+        require(m.rollback().get('restored') and m.state.read_bytes() == original_state,
+                'Rollback lost exact retained pre-install bytes')
+        require(not m.config.exists() and not m.binary.exists() and not actual['setter']
+                and m.service.state()['MainPID'] == '0', 'Rollback left the fixture installed')
+        require(shell.read_bytes() == original_shell and os.readlink(m.background) == original_wallpaper,
+                'Rollback changed shell or wallpaper')
+        self.record('changed-folders-verified', candidate_counts=[9, 8], restart_preserved=True,
+                    rollback_restored_exact_state=True, widget_declined=True)
 
     def expect_failure(self, operation, boundary):
         try:

@@ -21,9 +21,13 @@ Ui.BarWidget {
     readonly property bool ticking: countdownVisible && service !== null && service.online
                                    && !paused && !protectivelySuspended && service.countdownDeadline > 0
     property double now: Date.now()
-    readonly property int secondsRemaining: service && service.countdownDeadline > 0
-        ? Math.max(0, Math.ceil((service.countdownDeadline - now) / 1000)) : 0
-    readonly property string countdownText: service && !paused && !protectivelySuspended && service.countdownDeadline > 0
+    readonly property var frozenSeconds: service ? service.status.paused_remaining_seconds : null
+    readonly property bool hasCountdown: service !== null && service.online && !protectivelySuspended
+        && (paused ? typeof frozenSeconds === "number" && isFinite(frozenSeconds) && frozenSeconds >= 0
+                   : service.countdownDeadline > 0)
+    readonly property int secondsRemaining: !hasCountdown ? 0 : paused ? Math.ceil(frozenSeconds)
+        : Math.max(0, Math.ceil((service.countdownDeadline - now) / 1000))
+    readonly property string countdownText: hasCountdown
         ? Math.floor(secondsRemaining / 60) + ":" + (secondsRemaining % 60 < 10 ? "0" : "") + secondsRemaining % 60 : "—"
 
     function open() { if (panelLoader.item) panelLoader.item.open() }
@@ -89,8 +93,8 @@ Ui.BarWidget {
             if (!root.service) return "Swiftwall · Service unavailable"
             if (!root.service.online) return "Swiftwall · " + (root.service.error || root.service.connectionState)
             let lines = ["Swiftwall · " + root.stateText]
-            if (!root.paused && !root.protectivelySuspended && root.countdownVisible && root.service.countdownDeadline > 0)
-                lines.push("Next wallpaper in " + root.countdownText)
+            if (root.countdownVisible && root.hasCountdown)
+                lines.push((root.paused ? "Remaining time " : "Next wallpaper in ") + root.countdownText)
             else if (root.service.status.no_schedule_reason)
                 lines.push(String(root.service.status.no_schedule_reason))
             if (root.service.error) lines.push(root.service.error)

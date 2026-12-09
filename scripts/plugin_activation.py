@@ -22,6 +22,7 @@ from evidence_support import private_evidence_directory, private_evidence_log
 PLUGIN_ID = "io.github.henniedebruin.swiftwall"
 IPC_TIMEOUT = "10s"
 PROCESS_TIMEOUT = 12  # Includes Omarchy's 10s timeout and its 1s kill escalation.
+DISCOVERY_TIMEOUT = 5
 
 
 @dataclass
@@ -39,6 +40,10 @@ class ActivationError(RuntimeError):
     def __init__(self, outcome):
         self.outcome = outcome
         super().__init__(f"activation-{outcome.state} ({outcome.transport}): {outcome.detail}")
+
+
+class DiscoveryPending(ValueError):
+    pass
 
 
 def process(args, *, env, timeout, **kwargs):
@@ -79,8 +84,10 @@ def process(args, *, env, timeout, **kwargs):
                                            stdout.read(capture_limit), stderr.read(capture_limit))
 
 
-def without_plugin(config, plugin_id=PLUGIN_ID):
+def without_plugin(config, plugin_id=PLUGIN_ID, *, drop_empty=True):
     """Normalize only our own entries; never rewrite unrelated widgets/settings."""
+    if not isinstance(config, dict):
+        raise ValueError("Invalid shell configuration")
     result = deepcopy(config)
     bar = result.get("bar", {})
     if not isinstance(bar, dict):
@@ -98,7 +105,7 @@ def without_plugin(config, plugin_id=PLUGIN_ID):
                 raise ValueError("Invalid plugin configuration")
             result[key] = [e for e in result[key] if e != plugin_id
                            and not (isinstance(e, dict) and e.get("id") == plugin_id)]
-            if not result[key]:
+            if drop_empty and not result[key]:
                 result.pop(key)
     return result
 
@@ -126,28 +133,33 @@ class OmarchyActivation:
             with stream:
                 stream.write(json.dumps({"event": event, **fields}) + "\n")
 
-    def invoke(self, args):
+    def invoke(self, args, timeout=PROCESS_TIMEOUT):
         try:
             result = self.runner(list(map(str, args)), env=dict(self.env),
-                                 timeout=PROCESS_TIMEOUT, capture_output=True, text=True)
+                                 timeout=timeout, capture_output=True, text=True)
             diagnostic = result.stdout + result.stderr
             transport = ("ok" if result.returncode == 0 else
                          "timeout" if result.returncode in (124, 137) or "omarchy-shell is not responding" in diagnostic
                          else "error")
             self.record("command", args=list(map(str, args)), transport=transport,
                         returncode=result.returncode, stdout=result.stdout, stderr=result.stderr,
-                        ipc_timeout=IPC_TIMEOUT, process_timeout=PROCESS_TIMEOUT)
+                        ipc_timeout=IPC_TIMEOUT, process_timeout=timeout)
             return transport, result
         except subprocess.TimeoutExpired as exc:
             self.record("command", args=list(map(str, args)), transport="timeout",
-                        detail=str(exc), ipc_timeout=IPC_TIMEOUT, process_timeout=PROCESS_TIMEOUT)
+                        detail=str(exc), ipc_timeout=IPC_TIMEOUT, process_timeout=timeout)
             return "timeout", None
         except (OSError, UnicodeError) as exc:
             self.record("command", args=list(map(str, args)), transport="error", detail=str(exc))
             return "error", None
 
-    def query(self, method):
-        transport, result = self.invoke(["omarchy-shell", "shell", method])
+    def query(self, method, deadline=None):
+        timeout = PROCESS_TIMEOUT
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise ValueError("Plugin discovery observation timed out")
+        transport, result = self.invoke(["omarchy-shell", "shell", method], timeout)
         if transport != "ok":
             raise ValueError(f"Authoritative {method} unavailable ({transport})")
         return json.loads(result.stdout)
@@ -155,12 +167,12 @@ class OmarchyActivation:
     def normalized(self, config):
         return without_plugin(config, self.plugin_id)
 
-    def snapshot(self):
+    def snapshot(self, *, discovery_deadline=None):
         # Read the runtime registry on both sides of effective config. These are
         # observations, not an atomic transaction or a cancellation fence.
-        first = self.query("listPlugins")
-        config = self.query("listShellConfig")
-        second = self.query("listPlugins")
+        first = self.query("listPlugins", discovery_deadline)
+        config = self.query("listShellConfig", discovery_deadline)
+        second = self.query("listPlugins", discovery_deadline)
         if not isinstance(first, list) or not isinstance(second, list) or not isinstance(config, dict):
             raise ValueError("Malformed authoritative plugin/bar state")
         def registry(entries):
@@ -172,8 +184,6 @@ class OmarchyActivation:
                 result[entry["id"]] = entry["enabled"]
             return result
         before, after = registry(first), registry(second)
-        if before != after:
-            raise ValueError("Registry changed during state observation")
         self.normalized(config)  # Validate layout before any mutation.
         if "layout" not in config.get("bar", {}):
             raise ValueError("Effective bar layout missing")
@@ -183,8 +193,30 @@ class OmarchyActivation:
             raise ValueError("Invalid persisted shell configuration")
         self.normalized(persisted)
         snapshot = {"registry": after, "config": config, "persisted": persisted}
+        if before != after:
+            if (discovery_deadline is not None and self.plugin_id not in before
+                    and after == (before | {self.plugin_id: False})
+                    and self.classify(snapshot)[0] == "inactive"):
+                raise DiscoveryPending("SwiftWall appeared disabled during discovery")
+            raise ValueError("Registry changed during state observation")
         self.record("snapshot", **snapshot)
         return snapshot
+
+    def discover(self):
+        deadline = time.monotonic() + DISCOVERY_TIMEOUT
+        while True:
+            try:
+                snapshot = self.snapshot(discovery_deadline=deadline)
+                state, detail = self.classify(snapshot)
+                if state != "inactive" or self.plugin_id in snapshot["registry"]:
+                    return snapshot, state, detail
+                pending = "Plugin not yet discovered"
+            except DiscoveryPending as exc:
+                pending = str(exc)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError(pending + "; discovery timed out; no enable sent")
+            time.sleep(min(0.1, remaining))
 
     def baseline_is_inactive(self):
         return self.baseline["registry"].get(self.plugin_id) is not True and not any(
@@ -238,12 +270,7 @@ class OmarchyActivation:
         # Discovery may trigger reload; do not conflate its reply with readiness.
         discovery, _ = self.invoke(["omarchy-shell", "shell", "rescanPlugins"])
         try:
-            discovered = self.snapshot()
-            if self.normalized(discovered["config"]) != self.normalized(self.baseline["config"]):
-                raise ValueError("Unrelated shell state changed during discovery")
-            if self.plugin_id not in discovered["registry"]:
-                raise ValueError("Plugin not discovered; no enable sent")
-            discovered_state, discovered_detail = self.classify(discovered)
+            discovered, discovered_state, discovered_detail = self.discover()
             if discovered_state != "inactive":
                 # Autodiscovery or another actor may already have placed it.
                 # Never send enable over observed full/partial activation.
@@ -278,6 +305,8 @@ class OmarchyActivation:
         except (ValueError, OSError) as exc:
             raise ActivationError(ActivationOutcome("ambiguous", "query-error", str(exc))) from exc
         state, detail = self.classify(before)
+        if not self.enable_attempted and state == "ambiguous":
+            raise ActivationError(ActivationOutcome(state, "not-sent", detail, before))
         if not self.enable_attempted and state == "inactive":
             self.record("deactivated", transport="not-needed")
             return ActivationOutcome("success", "not-needed", "No enable was sent; inactive state verified", before)

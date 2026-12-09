@@ -183,7 +183,8 @@ class Picker:
                 self.Gio.DBusSignalFlags.NONE, self.response))
             options = {"handle_token": self.GLib.Variant("s", token),
                        "directory": self.GLib.Variant("b", True),
-                       "multiple": self.GLib.Variant("b", False)}
+                       "multiple": self.GLib.Variant("b", False),
+                       "accept_label": self.GLib.Variant("s", "Use this folder")}
             if self.initial_folder is not None:
                 options["current_folder"] = self.GLib.Variant(
                     "ay", self.initial_folder.encode("utf-8") + b"\0")

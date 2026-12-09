@@ -45,6 +45,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let locations = config::Locations::from_env()?;
+    if command == "verify-setup-reconciliation" {
+        return daemon::verify_setup_reconciliation(&locations, std::io::stdin().lock());
+    }
     if command == "settings" {
         daemon::json_client(&locations, r#"{"v":1,"op":"getsettings"}"#)
     } else if command == "daemon" {

@@ -53,6 +53,18 @@ and validation work can happen earlier. The default interval is five minutes, an
 startup preserves the current wallpaper. Once running, automatic rotation changes
 wallpaper at the configured deadline. The images themselves are never modified.
 
+In the 0.2.1 candidate, the interactive folder prompt accepts pasted absolute or
+`~/` paths with accidental leading spaces or tabs. Valid paths are used as typed.
+Explicit `--folder` arguments are always validated as supplied.
+
+If SwiftWall finds retained carousel state and asks for a new configuration, setup
+discloses that the state will be reconciled with the new selection. The active
+history and shuffle bag retain eligible entries. Entries for excluded images leave
+the active carousel and remain in the private pre-install backup. Setup restores
+that exact state if installation fails, including a failed widget acceptance check.
+When setup reuses existing settings, it requires the carousel and pause state to
+survive startup unchanged.
+
 Keep the extracted directory: the helper is portable and is deliberately not copied
 into PATH or installed as an opaque self-updater. From that directory:
 
@@ -79,6 +91,9 @@ A working panel countdown and controls must be confirmed manually. After activat
 or an update to an enabled widget, setup allows a bounded reconnect window; it does
 not send a second enable request to force a connection.
 
+To leave the widget inactive, answer **N** in the wizard or omit `--enable-widget`
+when using `--yes`. Setup installs the owned widget files for a later choice.
+
 ## Updating
 
 Select an exact approved release version, not a moving `latest` URL:
@@ -88,10 +103,10 @@ Select an exact approved release version, not a moving `latest` URL:
 ./swiftwall-setup update --version X.Y.Z
 ```
 
-Replace `X.Y.Z` with a real published release. For a supported older owned install,
-`--version 0.2.0` is the planned stable target only after publication; it is not
-available yet. The helper downloads only the fixed
-SwiftWall GitHub release asset and SHA256SUMS over HTTPS, bounds downloads and
+Replace `X.Y.Z` with a published release. For the unpublished 0.2.1 candidate,
+verify and extract the local archive, then run its bundled helper. Remote setup
+downloads only the fixed SwiftWall GitHub release asset and SHA256SUMS over HTTPS,
+bounds downloads and
 extraction, verifies every file and checks the binary's exact version. An optional
 `--sha256 DIGEST` pins an independently obtained archive checksum for remote downloads.
 No artifact is executed when its checksum or inventory fails. `update` continues
@@ -163,9 +178,14 @@ The portable extracted setup bundle is also left for you to delete yourself.
   authoritative typed-empty D-Bus reply, not an assumed empty value.
 - **Widget enable times out:** setup sends at most one enable and reconciles
   authoritative registry/effective/persisted state. It never blindly retries.
+- **Widget discovery times out:** setup waits briefly for the asynchronous
+  registry scan and requires consistent registry and configuration reads before
+  it sends enable. An unresolved or unrelated change aborts activation.
 - **Failure during install/update:** the same operation attempts one verified
   recovery, preserving the active wallpaper and compatible latest carousel state.
-  An unverified shell cleanup is reported as pending and evidence is retained.
+  The failure message includes the phase, safe diagnostic, recovery outcome and
+  private backup path. An unverified shell cleanup is reported as pending and
+  evidence is retained.
 - **Interrupted process/power failure:** private backups live under the helper's
   `~/.local/state/swiftwall/setup-evidence/`. They contain file bytes/modes, ownership
   records, service metadata and stopped state. Inspect before recovery; do not replay

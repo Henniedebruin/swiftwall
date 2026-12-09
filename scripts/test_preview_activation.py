@@ -76,7 +76,7 @@ class FakeShell:
     def __call__(self, args, *, env, timeout, capture_output, text):
         self.test.assertEqual(env, {"HOME": str(self.home), "PATH": "/nonexistent",
                                    "OMARCHY_SHELL_IPC_TIMEOUT": "10s"})
-        self.test.assertEqual(timeout, 12)
+        self.test.assertTrue(0 < timeout <= activation.PROCESS_TIMEOUT)
         self.test.assertIs(capture_output, True)
         self.test.assertIs(text, True)
         self.calls.append(list(args))

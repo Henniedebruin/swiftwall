@@ -210,9 +210,41 @@ ShellRoot {
         function() { return ok() },
         function() { pending = service.previous(); return true },
         function() { return ok() },
-        function() { pending = service.pause(); return true },
-        function() { if (!ok() || !service.status.paused) return false; pending = service.resume(); return true },
-        function() { return ok() && !service.status.paused },
+        function() {
+            widget.settings = { showCountdown: true }
+            widget.visible = true
+            panel.hostWidget = widget
+            pending = service.pause()
+            return true
+        },
+        function() {
+            if (!ok() || !service.status.paused || service.busy) return false
+            check(!widget.ticking && widget.hasCountdown, "paused countdown visible without ticking")
+            countdownStartSeconds = Math.ceil(service.status.paused_remaining_seconds)
+            check(countdownStartSeconds > 0 && widget.secondsRemaining === countdownStartSeconds, "frozen daemon time")
+            check(find(widget, o => o.text === "󰸉 󰏤 " + widget.countdownText, []) !== null,
+                  "bar draws paused icon and frozen value")
+            check(find(panel, o => o.text === "Explicitly paused · 󰏤 " + widget.countdownText, []) !== null,
+                  "panel draws paused icon and frozen value")
+            countdownStarted = Date.now()
+            countdownSerial = service.serial
+            return true
+        },
+        function() {
+            if (Date.now() - countdownStarted < 2300) return false
+            check(widget.secondsRemaining === countdownStartSeconds && !widget.ticking, "frozen value stays unchanged")
+            check(service.serial === countdownSerial, "paused countdown does not poll")
+            pending = service.resume()
+            return true
+        },
+        function() {
+            if (!ok() || service.status.paused) return false
+            check(widget.ticking && Math.abs(widget.secondsRemaining - countdownStartSeconds) <= 1,
+                  "resume starts from frozen time")
+            widget.settings = { showCountdown: false }
+            widget.visible = false
+            return true
+        },
         function() {
             var interval = find(panel, function(o) { return o.label === "Interval (seconds)" }, [])
             check(interval !== null, "real NumberField instantiated")
@@ -234,6 +266,16 @@ ShellRoot {
         function() {
             if (!response()) return false
             check(!response().ok && response().code === "revision_conflict", "stale revision must fail")
+            panel.addFolderUrl(Quickshell.env("TEST_FOLDER_PARENT_URL"))
+            check(panel.validationRequestId !== "", "parent URL validation request")
+            return true
+        },
+        function() {
+            if (panel.validationRequestId !== "" || service.busy) return false
+            check(panel.validationSummary.indexOf("0 eligible / 0 candidates") >= 0, "shallow scan reports counts for returned parent")
+            check(panel.inlineError.indexOf("Folder was not added") >= 0, "empty selection provides recovery guidance")
+            check(!panel.draft.dirty && panel.draft.folders.length === 1, "empty selection did not modify the draft")
+            check(service.settings.folders.length === 1, "empty selection did not modify authority")
             panel.addFolderUrl(Quickshell.env("TEST_FOLDER_URL"))
             check(panel.validationRequestId !== "", "folder URL validation request")
             return true

@@ -62,6 +62,8 @@ jobs:
           python3 -B -m unittest discover -s scripts -p test_release_bundle.py -v
           python3 -B -m unittest discover -s scripts -p test_setup_download.py -v
           python3 -B -m unittest discover -s scripts -p test_setup.py -v
+          python3 -B -m unittest discover -s scripts -p test_setup_support.py -v
+          python3 -B -m unittest discover -s scripts -p test_plugin_activation.py -v
       - name: Test musl target
         run: cargo +stable test --locked --target x86_64-unknown-linux-musl --no-fail-fast
       - name: Build prebuilt Linux x86_64 musl executable

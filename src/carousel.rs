@@ -41,6 +41,25 @@ impl Carousel {
     /// Removed paths disappear from both the bag and history. Call after loading
     /// persisted state, too, to normalize membership and bound old history.
     pub fn reconcile(&mut self, paths: &[PathBuf]) {
+        if self.reconcile_membership(paths) {
+            self.bag.shuffle(&mut rand::rng());
+        }
+    }
+
+    pub fn matches_reconciliation(mut self, mut after: Self, paths: &[PathBuf]) -> bool {
+        if self.reconcile_membership(paths) {
+            // Adding candidates shuffles the bag. Membership and multiplicity
+            // still have to match exactly, as do history and its cursor.
+            self.bag.sort();
+            after.bag.sort();
+        }
+        self.paths == after.paths
+            && self.bag == after.bag
+            && self.history == after.history
+            && self.cursor == after.cursor
+    }
+
+    fn reconcile_membership(&mut self, paths: &[PathBuf]) -> bool {
         let mut paths = paths.to_vec();
         paths.sort();
         paths.dedup();
@@ -55,9 +74,6 @@ impl Carousel {
                 self.bag.push(path.clone());
                 added = true;
             }
-        }
-        if added {
-            self.bag.shuffle(&mut rand::rng());
         }
         let old_cursor = self.cursor;
         let mut retained_before_cursor = 0usize;
@@ -80,6 +96,7 @@ impl Carousel {
         self.trim_history();
         self.paths = paths;
         self.pending = None;
+        added
     }
 
     /// Propose forward history first, otherwise the next shuffle-bag member.
@@ -220,6 +237,50 @@ impl Carousel {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn setup_reconciliation_requires_the_expected_paths_bag_history_and_cursor() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let kept = PathBuf::from(std::ffi::OsString::from_vec(b"/kept-\xff.png".to_vec()));
+        let consumed = PathBuf::from("/consumed.png");
+        let removed = PathBuf::from("/removed.png");
+        let added = PathBuf::from("/added.png");
+        let original = Carousel {
+            paths: vec![consumed.clone(), kept.clone(), removed.clone()],
+            bag: vec![removed.clone(), kept.clone()],
+            history: vec![kept.clone(), removed, consumed.clone()],
+            cursor: Some(1),
+            ..Carousel::default()
+        };
+        let narrower = vec![consumed.clone(), kept.clone()];
+        let mut after = original.clone();
+        after.reconcile(&narrower);
+        assert_eq!(
+            after.history,
+            narrower.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(after.cursor, Some(0));
+        assert!(
+            original
+                .clone()
+                .matches_reconciliation(after.clone(), &narrower)
+        );
+        after.cursor = Some(1);
+        assert!(!original.clone().matches_reconciliation(after, &narrower));
+
+        let new_collection = vec![added, consumed.clone(), kept];
+        let mut after = original.clone();
+        after.reconcile(&new_collection);
+        after.bag.reverse(); // Reordering caused by adding an image is permitted.
+        assert!(
+            original
+                .clone()
+                .matches_reconciliation(after.clone(), &new_collection)
+        );
+        after.bag.push(consumed); // A consumed image may not be reintroduced.
+        assert!(!original.matches_reconciliation(after, &new_collection));
+    }
 
     #[test]
     fn sequential_sorted_wrap_unknown_and_singleton() {

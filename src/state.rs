@@ -34,8 +34,13 @@ impl State {
             }
             Err(e) => return Err(format!("Read state: {e}")),
         };
+        Self::read(file)
+    }
+
+    pub fn read(input: impl Read) -> Result<Self, String> {
         let mut bytes = Vec::new();
-        file.take(MAX_STATE_BYTES as u64 + 1)
+        input
+            .take(MAX_STATE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() > MAX_STATE_BYTES {

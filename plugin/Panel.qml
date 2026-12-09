@@ -20,6 +20,7 @@ Ui.Panel {
     property double saveSnapshotGeneration: -1
     property string validationRequestId: ""
     property bool validationAddsFolder: false
+    property string validationBaseRevision: ""
     property bool pickerActive: false
     property string removePath: ""
     readonly property bool editable: service !== null && service.online && service.compatible
@@ -29,6 +30,8 @@ Ui.Panel {
     readonly property bool protectivelySuspended: service !== null && !!service.status.protective_suspension
     readonly property bool explicitlyPaused: service !== null && service.status.paused === true
     readonly property bool resumeOffered: explicitlyPaused || protectivelySuspended
+    readonly property string countdownText: hostWidget && hostWidget.hasCountdown
+        ? (explicitlyPaused ? "󰏤 " : "") + hostWidget.countdownText : ""
     readonly property string stateText: !service ? "Service unavailable" : !service.online
         ? (service.error || "Swiftwall is offline") : protectivelySuspended
         ? "Protectively suspended" + (explicitlyPaused ? " · Explicitly paused" : "")
@@ -50,7 +53,7 @@ Ui.Panel {
         if (service && service.settings) draftModel.ingest(service.settings, service.revision)
     }
     function save() {
-        if (!editable || !draftModel.dirty || !draftModel.valid || saveRequestId !== "") return
+        if (!editable || !draftModel.dirty || !draftModel.valid || saveRequestId !== "" || validationRequestId !== "") return
         inlineError = ""
         saveSnapshotGeneration = draftModel.snapshotGeneration
         saveRequestId = service.updateSettings(draftModel.value(), draftModel.baseRevision)
@@ -70,7 +73,7 @@ Ui.Panel {
         inlineError = ""
         validationSummary = ""
         validationAddsFolder = adding
-        if (adding) draftModel.beginEdit()
+        validationBaseRevision = draftModel.baseRevision
         validationRequestId = service.validateFolders(folders)
     }
     function chooseFolder() {
@@ -84,7 +87,7 @@ Ui.Panel {
     }
     function addFolderUrl(url) {
         if (!service || !service.online) { inlineError = "Swiftwall disconnected; folder was not added"; return }
-        validateFolders(draftModel.folders.concat([url]), true)
+        validateFolders([url], true)
     }
     function requestRemove(index) {
         if (!editable || draftModel.folders.length <= 1) return
@@ -130,17 +133,30 @@ Ui.Panel {
                     return
                 }
                 let entries = reply.folders || []
-                let paths = []
                 let messages = []
                 for (let i = 0; i < entries.length; ++i) {
                     let folder = entries[i]
-                    paths.push(folder.path)
                     messages.push(folder.path + ": " + folder.eligible_images + " eligible / "
                                   + folder.candidate_images + " candidates" + (folder.available ? "" : " (unavailable)"))
                     if (folder.warnings) for (let j = 0; j < folder.warnings.length; ++j) messages.push(String(folder.warnings[j]))
                 }
-                if (root.validationAddsFolder && paths.length > 0) draftModel.setFolders(paths)
                 root.validationSummary = messages.join("\n")
+                if (!root.validationAddsFolder) return
+                if (draftModel.baseRevision !== root.validationBaseRevision) {
+                    root.inlineError = "Settings changed while validating. Choose the folder again."
+                    return
+                }
+                if (entries.length !== 1 || !entries[0].available || !entries[0].eligible_images) {
+                    root.inlineError = "Folder was not added. Open a folder with eligible images directly inside it, then choose Use this folder."
+                    return
+                }
+                const selected = entries[0].path
+                if (draftModel.folders.indexOf(selected) >= 0) return
+                if (draftModel.folders.length >= 64) {
+                    root.inlineError = "You can add up to 64 folders."
+                    return
+                }
+                draftModel.setFolders(draftModel.folders.concat([selected]))
             } else if (!reply.ok && op !== "hello") root.inlineError = reply.error || "Request failed"
         }
     }
@@ -194,8 +210,7 @@ Ui.Panel {
                     }
                     Text {
                         width: parent.width
-                        text: root.stateText + (root.hostWidget && root.service && root.service.online
-                                               ? " · " + root.hostWidget.countdownText : "")
+                        text: root.stateText + (root.countdownText ? " · " + root.countdownText : "")
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: Color.foreground
@@ -325,6 +340,15 @@ Ui.Panel {
                     }
                     Text {
                         width: parent.width
+                        text: "Open the folder you want to add, then choose Use this folder. SwiftWall scans images directly inside that folder."
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Color.foreground
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                    }
+                    Text {
+                        width: parent.width
                         text: root.validationSummary
                         visible: text !== ""
                         textFormat: Text.PlainText
@@ -358,7 +382,8 @@ Ui.Panel {
                         Ui.Button {
                             text: root.saveRequestId !== "" ? "Saving…" : "Save"
                             focusable: true
-                            enabled: root.editable && draftModel.dirty && draftModel.valid && root.saveRequestId === ""
+                            enabled: root.editable && draftModel.dirty && draftModel.valid
+                                     && root.saveRequestId === "" && root.validationRequestId === ""
                             onClicked: root.save()
                         }
                         Ui.Button {

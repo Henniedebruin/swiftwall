@@ -38,12 +38,28 @@ import install_support as engine
 import plugin_support as plugin
 from deployment import Deployment
 from evidence_support import private_evidence_directory, private_evidence_log
-from plugin_activation import PLUGIN_ID, OmarchyActivation, without_plugin
+from plugin_activation import PLUGIN_ID, ActivationError, OmarchyActivation, without_plugin
 from service_control import ServiceError, UserService
 
 
 class SetupError(RuntimeError):
     pass
+
+
+def failure_diagnostic(exc):
+    """Report the failure without dumping subprocess output or exception chains."""
+    if isinstance(exc, ServiceError):
+        if exc.category.startswith('environment-'):
+            detail = str(exc)  # ServiceControl redacts all environment values.
+        else:
+            detail = exc.category
+    elif isinstance(exc, (SetupError, ActivationError, KeyboardInterrupt)):
+        detail = str(exc) or type(exc).__name__
+    elif isinstance(exc, OSError):
+        detail = exc.strerror or type(exc).__name__
+    else:
+        detail = type(exc).__name__
+    return ''.join(c if c.isprintable() else ' ' for c in detail)[:500]
 
 
 ACTIVATION = Path('.local/state/swiftwall/setup-activation.json')
@@ -235,7 +251,7 @@ class SetupManager:
             shell = engine.read_record(self.home, shell_path)
             if shell is not None:
                 config = json.loads(base64.b64decode(shell['data']))
-                if without_plugin(config) != config:
+                if without_plugin(config, drop_empty=False) != config:
                     raise SetupError('Pre-existing SwiftWall shell references are unowned; remove them manually before first plugin installation')
         return installed, widget, receipt
 
@@ -489,14 +505,22 @@ class SetupManager:
         return (isinstance(state, dict) and type(state.get('version')) is int and state['version'] == 1
                 and isinstance(state.get('paused'), bool) and isinstance(state.get('carousel'), dict))
 
-    def _verify_preserved(self, snapshot):
+    def _verify_preserved(self, snapshot, *, reconcile_retained=False):
         saved = snapshot['files'][str(self.state)]
         if saved is not None:
             before = json.loads(base64.b64decode(saved['data']))
             after = json.loads(self.state.read_bytes())
             if (not self._schema_one(before) or not self._schema_one(after)
-                    or any(after.get(k) != before.get(k) for k in ('paused', 'carousel'))):
+                    or after['paused'] != before['paused']):
                 raise SetupError('Startup changed pause/history state')
+            if after['carousel'] == before['carousel']:
+                return
+            if not reconcile_retained:
+                raise SetupError('Startup changed pause/history state')
+            result = self.execute([self.binary, 'verify-setup-reconciliation'], input=decoded(saved),
+                                  capture_output=True, timeout=15)
+            if result.returncode:
+                raise SetupError('Startup carousel differs from the expected reconciliation for the selected folders')
 
     def _validate_config(self, config_bytes):
         if self.bundle is None:
@@ -584,11 +608,17 @@ class SetupManager:
             self._backup(snapshot, 'before-' + operation)
             activation_armed = False
             startup_validated = False
+            reconcile_retained = False
+            phase = 'stopping the service and saving the checkpoint'
             try:
                 if installed:
                     self.service.stop()
                 snapshot = self._snapshot() | {'service': initial}
                 self._backup(snapshot, 'stopped-' + operation)
+                reconcile_retained = (installed is None and config_bytes is not None
+                                      and snapshot['files'][str(self.config)] is None
+                                      and snapshot['files'][str(self.state)] is not None)
+                phase = 'installing engine and configuration'
                 self._install_engine(current)
                 if config_bytes is not None:
                     self._files({self.config: engine.record(config_bytes, 0o600)})
@@ -597,12 +627,15 @@ class SetupManager:
                 # Inactive updates stay inactive; first install always checks readiness.
                 reply = None
                 if installed is None or initial['ActiveState'] == 'active':
+                    phase = 'starting and verifying the service'
                     reply = self._start(version, snapshot['wallpaper'])
-                    self._verify_preserved(snapshot)
+                    phase = 'verifying startup state and configuration'
+                    self._verify_preserved(snapshot, reconcile_retained=reconcile_retained)
                     expected_config = config_bytes if config_bytes is not None else decoded(snapshot['files'][str(self.config)])
                     if self.config.read_bytes() != expected_config:
                         raise SetupError('Startup changed configuration')
                 startup_validated = True
+                phase = 'installing widget files'
                 if widget is None:
                     if controller is not None:
                         activation_armed = True  # Publication may cause autodiscovery.
@@ -611,22 +644,26 @@ class SetupManager:
                 elif plugin_action == 'metadata-only update':
                     plugin.transaction(self.home, widget, payload, widget['current'])
                 if controller is not None:
+                    phase = 'activating the widget'
                     controller.activate()
+                phase = 'verifying service autostart'
                 if installed is None:
                     self.service.systemctl('enable')  # Only after verified readiness.
                 if installed is not None and self.service.state().get('UnitFileState') != initial.get('UnitFileState'):
                     raise SetupError('Update changed autostart state')
-                self.checkpoint = snapshot
+                phase = 'recording setup completion'
                 self.record('setup-complete', operation=operation, backup=str(self.backup))
+                self.checkpoint = snapshot | {'reconciled_retained_state': reconcile_retained}
                 return {'operation': operation, 'plugin': plugin_action, 'health': reply, 'backup': str(self.backup)}
             except (Exception, KeyboardInterrupt) as exc:
+                failure = f'{operation} failed while {phase}: {failure_diagnostic(exc)}'
                 try:
                     self._recover(snapshot, activation_armed=activation_armed,
-                                  preserve_latest_state=startup_validated)
+                                  preserve_latest_state=startup_validated and not reconcile_retained)
                 except (Exception, KeyboardInterrupt) as recovery:  # noqa: BLE001 - retain backups even on a second Ctrl-C
-                    detail = str(recovery) or type(recovery).__name__
-                    raise SetupError(f'{operation} failed; recovery incomplete: {detail}; independent backup: {self.backup}') from exc
-                raise SetupError(f'{operation} failed; original owned files/service recovered; backup: {self.backup}') from exc
+                    detail = failure_diagnostic(recovery)
+                    raise SetupError(f'{failure}; recovery incomplete: {detail}; independent backup: {self.backup}') from exc
+                raise SetupError(f'{failure}; original owned files/service recovered; backup: {self.backup}') from exc
 
     def _recover(self, snapshot, activation_armed=False, preserve_latest_state=True):
         managed_service = snapshot['files'][str(self.binary)] is not None or engine.load_manifest(self.home) is not None
@@ -696,7 +733,8 @@ class SetupManager:
             self._owned()
             checkpoint = self.checkpoint
             self.checkpoint = None  # Exactly one recovery attempt, never toggle generations.
-            self._recover(checkpoint, activation_armed=(checkpoint['plugin'] is None and (self.home / ACTIVATION).exists()))
+            self._recover(checkpoint, activation_armed=(checkpoint['plugin'] is None and (self.home / ACTIVATION).exists()),
+                          preserve_latest_state=not checkpoint['reconciled_retained_state'])
             return {'available': True, 'restored': True, 'backup': str(self.backup)}
 
     def _remove_activation(self):

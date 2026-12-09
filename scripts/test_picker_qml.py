@@ -27,7 +27,7 @@ p = Path(__file__).with_name("calls")
 i = int(p.read_text()) if p.exists() else 0
 p.write_text(str(i+1))
 with p.with_name("pids").open("a") as log: log.write(str(os.getpid()) + "\\n")
-selected = json.dumps({"v":1,"result":"selected","url":"file:///tmp/caf%C3%A9%20%23%25%22"})
+selected = json.dumps({"v":1,"result":"selected","url":"file:///tmp/parent/caf%C3%A9%20%23%25%22"})
 def term(signum, frame):
     with p.with_name("terminated").open("a") as log: log.write(str(i) + "\\n")
 if i == 0:
@@ -37,7 +37,8 @@ elif i in (13, 16): print(selected)
 elif i == 1: print('{"v":1,"result":"cancelled"}')
 elif i == 2:
     print('{"v":1,"result":"error","message":"test portal failure"}'); raise SystemExit(1)
-elif i == 3: os.kill(os.getpid(), signal.SIGSEGV)
+# QProcess reports a CrashExit for SIGKILL without triggering systemd-coredump.
+elif i == 3: os.kill(os.getpid(), signal.SIGKILL)
 elif i == 4:
     signal.signal(signal.SIGTERM, term)
     time.sleep(30)
@@ -81,7 +82,7 @@ ShellRoot {
         onFolderChosen: url => {
             host.check([0, 7, 13, 16].indexOf(host.step) >= 0, "no selection for invalid/cancelled frames")
             host.selections++
-            host.check(url === "file:///tmp/caf%C3%A9%20%23%25%22", "URL preserved")
+            host.check(url === "file:///tmp/parent/caf%C3%A9%20%23%25%22", "full nested URL preserved")
         }
         onFailed: message => { host.errors++; host.lastError = message }
         onDismissed: {

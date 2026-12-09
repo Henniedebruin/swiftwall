@@ -261,8 +261,8 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.log = self.root / "events.jsonl"
-        self.folder = self.root / 'caf\u00e9 space # % "quotes" \'single\'\nnewline'
-        self.folder.mkdir()
+        self.folder = self.root / "parent" / 'caf\u00e9 space # % "quotes" \'single\'\nnewline'
+        self.folder.mkdir(parents=True)
         # Do not use --session: its system service directories could activate a
         # real installed portal on our private bus. This bus has NO services.
         config = self.root / "bus.conf"
@@ -349,6 +349,7 @@ class IntegrationTests(unittest.TestCase):
         options = self.wait_event("open")["options"]
         self.assertIs(options["directory"], True)
         self.assertIs(options["multiple"], False)
+        self.assertEqual(options["accept_label"], "Use this folder")
         self.assertEqual(bytes(options["current_folder"]), str(self.folder).encode() + b"\0")
         self.assertFalse(any(event["kind"] == "close" for event in self.events()))
 
