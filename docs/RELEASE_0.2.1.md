@@ -14,12 +14,15 @@ Next, Pause, Resume and folder settings.
 
 ## Installation and upgrade
 
-Use the [versioned terminal procedure](https://github.com/Henniedebruin/swiftwall/blob/v0.2.1/README.md#install-swiftwall-021) with
+Use the [versioned terminal procedure](https://github.com/Henniedebruin/swiftwall/blob/main/README.md#install-swiftwall-021) with
 `swiftwall-0.2.1-linux-x86_64.tar.gz` and `SHA256SUMS`. Existing v0.2.0
-users should follow the [cold-shell migration](https://github.com/Henniedebruin/swiftwall/blob/v0.2.1/docs/SETUP.md#migrate-from-v020).
+users should follow the [cold-shell migration](https://github.com/Henniedebruin/swiftwall/blob/main/docs/SETUP.md#migrate-from-v020).
 It retains config and history and restarts Quickshell between widget generations.
 Marketplace-managed files remain under their existing owner until an explicit
 migration.
+
+Use the pinned archive digest in the current upstream README before extraction
+or execution. The published SHA256SUMS is supplementary.
 
 ## Measured footprint
 

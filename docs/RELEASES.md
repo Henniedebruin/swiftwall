@@ -15,6 +15,13 @@ alone does not enforce approval. Do not use the write-capable dispatch path unti
 protections are configured and verified and separate approval is granted.
 Local preparation does not upload, publish, install, or activate anything.
 
+The v0.2.1 archive was built from commit `68b501fc8055f172146dd7a7dd5aa6f583b0e4e1`.
+Its pinned SHA-256 is `e72796a3bac37c64439c8d9e1dc06d307f27667883fe1b9bc597cd72816ee303`.
+Verify that digest before extraction or execution. The same-release checksum is
+supplementary. The pin identifies approved bytes given a trusted copy of the pin.
+It does not authenticate the publisher. The later documentation-only update
+does not change the archive, its build commit, or the tag.
+
 ## Assets and compatibility
 
 - `swiftwall-VERSION-linux-x86_64.tar.gz`

@@ -18,12 +18,14 @@ working XDG FileChooser portal. No Cargo, Rust compiler, repository clone or sud
 (
   set -eu
   version=0.2.1
+  expected_sha256=e72796a3bac37c64439c8d9e1dc06d307f27667883fe1b9bc597cd72816ee303
   archive="swiftwall-$version-linux-x86_64.tar.gz"
   base="https://github.com/Henniedebruin/swiftwall/releases/download/v$version"
   work=$(mktemp -d "$HOME/swiftwall-$version.XXXXXXXX")
   cd "$work"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --output "$archive" "$base/$archive"
+  printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --strict
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --output SHA256SUMS "$base/SHA256SUMS"
   LC_ALL=C awk -v asset="$archive" '
@@ -42,7 +44,10 @@ working XDG FileChooser portal. No Cargo, Rust compiler, repository clone or sud
 
 The wizard verifies the extracted inventory before installation. You can also
 download both files from [GitHub Releases](https://github.com/Henniedebruin/swiftwall/releases).
-The checksum guards download integrity. The archive and checksum share a publisher.
+Verify the archive against the pinned digest above before extracting or running
+anything. The published SHA256SUMS is a supplementary check. A digest pin
+identifies the approved bytes if you trust the source of the pin. It does not
+authenticate the publisher or provide a signature.
 
 **Already using v0.2.0?** Follow the [migration steps](docs/SETUP.md#migrate-from-v020)
 before running the wizard. Marketplace users should read the

@@ -26,6 +26,10 @@ to download, check, and extract the archive. Existing v0.2.0 users should follow
 [the migration below](#migrate-from-v020). Save the verified extracted bundle
 for future maintenance.
 
+Whether downloading in a browser or terminal, verify the archive against the
+[README pin](../README.md#install-swiftwall-021) before extraction or execution.
+SHA256SUMS from the same release is a supplementary check.
+
 The wizard:
 
 1. Checks dependencies and the session's portal.
@@ -99,7 +103,9 @@ downloads only the fixed SwiftWall GitHub release asset and SHA256SUMS over HTTP
 bounds downloads and
 extraction, verifies every file and checks the binary's exact version. An optional
 `--sha256 DIGEST` pins an independently obtained archive checksum for remote downloads.
-No artifact is executed when its checksum or inventory fails. `update` continues
+For v0.2.1, use the pinned README procedure instead of relying on the
+remote helper’s default same-release checksum. No artifact is executed when
+its checksum or inventory fails. `update` continues
 running the setup helper you launched; it does not replace that helper with code
 from the downloaded archive. To use new installer fixes or a changed release
 contract, download, verify and extract the newer setup bundle first, then run its
